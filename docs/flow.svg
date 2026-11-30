@@ -1,0 +1,31 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="760" height="260" viewBox="0 0 760 260" font-family="Segoe UI, Helvetica, Arial, sans-serif" font-size="14">
+  <title>A message sent to the bot becomes a dated section in the inbox note</title>
+  <rect width="760" height="260" fill="#ffffff"/>
+  <text x="20" y="30" font-size="15" font-weight="bold" fill="#333333">Telegram chat with your bot</text>
+  <rect x="20" y="45" width="300" height="190" rx="10" fill="#e6f0fa" stroke="#9bbbd9"/>
+  <rect x="80" y="65" width="225" height="58" rx="10" fill="#d7f5c4" stroke="#9cc98a"/>
+  <text x="92" y="88" fill="#222222"><tspan font-weight="bold">Call</tspan> the dentist</text>
+  <text x="92" y="110" fill="#222222">before Friday</text>
+  <rect x="80" y="135" width="225" height="58" rx="10" fill="#d7f5c4" stroke="#9cc98a"/>
+  <text x="92" y="158" fill="#222222">Invoice.pdf</text>
+  <text x="92" y="180" fill="#222222">invoice for March</text>
+  <text x="40" y="222" font-size="12" fill="#666666">deleted from the chat once written</text>
+  <defs>
+    <marker id="arrow" markerWidth="10" markerHeight="10" refX="8" refY="5" orient="auto">
+      <path d="M0,0 L10,5 L0,10 z" fill="#555555"/>
+    </marker>
+  </defs>
+  <path d="M335 140 H405" stroke="#555555" stroke-width="2.5" marker-end="url(#arrow)"/>
+  <text x="420" y="30" font-size="15" font-weight="bold" fill="#333333">Inbox/Telegram.md</text>
+  <rect x="420" y="45" width="320" height="190" rx="6" fill="#fafafa" stroke="#bbbbbb"/>
+  <g font-family="Consolas, Menlo, monospace" font-size="13" fill="#222222">
+    <text x="432" y="70"># Telegram</text>
+    <text x="432" y="96">## 2026-11-30 09-14-05</text>
+    <text x="432" y="116">**Call** the dentist before Friday</text>
+    <text x="432" y="140">***</text>
+    <text x="432" y="164">## 2026-11-30 09-15-41</text>
+    <text x="432" y="184">invoice for March</text>
+    <text x="432" y="204">[Invoice.pdf](&lt;./telegram-files/</text>
+    <text x="432" y="222">k3v9q0x2m7ab.pdf&gt;)</text>
+  </g>
+</svg>

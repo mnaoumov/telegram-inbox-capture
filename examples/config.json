@@ -1,0 +1,11 @@
+{
+  "allowedUserIds": [123456789],
+  "inboxDirectory": "~/Notes/Inbox",
+  "noteName": "Telegram.md",
+  "filesDirectory": "attachments/telegram",
+  "botTokenFile": "~/.config/telegram-inbox-capture/bot-token",
+  "noteHeader": "# Telegram\n\n\n",
+  "sectionTemplate": "## {{date}}\n\n{{text}}\n\n{{files}}\n",
+  "sectionDelimiter": "\n\n***\n\n",
+  "dateFormat": "YYYY-MM-DD HH-mm-ss"
+}

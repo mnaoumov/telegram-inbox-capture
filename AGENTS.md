@@ -1,0 +1,57 @@
+# AGENTS.md
+
+Guidance for AI coding agents and humans working on this repository.
+
+## Filing an issue (for AI agents and humans)
+
+Open issues through the [issue forms](https://github.com/mnaoumov/telegram-inbox-capture/issues/new/choose), not as blank issues.
+
+Filing from the CLI or the API (`gh issue create --body`, or an AI agent filing for you) skips the form, and `gh issue create --template` cannot load an issue form. In that case, open the matching form in [`.github/ISSUE_TEMPLATE/`](https://github.com/mnaoumov/telegram-inbox-capture/tree/HEAD/.github/ISSUE_TEMPLATE), copy every field as a `### <label>` heading in the form's order, and fill in each one. Always state the version you used and your operating system.
+
+## Overview
+
+A Node.js service that long-polls a Telegram bot and appends each message from an allowed user to a Markdown inbox note, saving its files beside the note, then deletes the message from the chat. The user documentation is [`README.md`](README.md).
+
+## Commands
+
+| Task              | Command                  |
+| ----------------- | ------------------------ |
+| Run the service   | `node src/cli.ts`        |
+| One poll round    | `node src/cli.ts --once` |
+| TypeScript check  | `npm run build:compile`  |
+| Lint              | `npm run lint`           |
+| Lint (fix)        | `npm run lint:fix`       |
+| Format            | `npm run format`         |
+| Format (check)    | `npm run format:check`   |
+| Spellcheck        | `npm run spellcheck`     |
+| Markdown lint     | `npm run lint:md`        |
+| Test              | `npm run test`           |
+| Test (coverage)   | `npm run test:coverage`  |
+
+## Architecture
+
+- **`src/capture.ts`** — the capture itself, pure: parsing updates, entities to Markdown, the section template, the append rule, and `processUpdate`, which takes its Bot API, file system, clock and note format as parameters. All of its behavior is unit-tested in `src/capture.test.ts`.
+- **`src/config.ts`** — reads and checks the configuration file, fills in the defaults and resolves the paths (`~`, relative to the configuration file). Pure; `src/config.test.ts`.
+- **`src/cli.ts`** — the poll loop: the real `fetch` calls, the file writes, the lock, the offset in `state.json`, the log, the backoff. Its integration test, `src/cli.integration.test.ts`, starts the real CLI with `--once` against a fake Bot API on 127.0.0.1.
+- **`src/redact.ts`** — keeps the bot token out of every log line and error.
+
+## Design decisions
+
+- **No runtime dependencies and no build step.** The service runs as `node src/cli.ts` through Node.js's own type stripping (Node.js 23.6+), so `tsconfig.json` sets `erasableSyntaxOnly` and the code avoids enums, namespaces and parameter properties. Node.js refuses to strip types inside `node_modules`, so publishing to npm would need a build step first.
+- **The order per update is load-bearing**: files, then the section in one flushed append, then the saved offset, then the delete. A crash can write a section twice, never lose one. A failed download removes the files already saved for that update and throws, so the update is retried whole.
+- **A message is deleted only when everything in it was saved** and it is younger than 48 hours (the Bot API's limit for deleting an incoming private message). Anything else stays in the chat, with a line in the note saying why.
+- **A file is saved under a random 12-character name** and linked by its original name, so names never collide and the sender's file name never reaches the file system.
+- **`null` means "no value"** throughout, as in the Bot API, so `unicorn/no-null` is off; `camelcase` ignores properties because Bot API fields are snake_case. Both are in `getProjectConfigs()` in `scripts/eslint-config.ts`, with `import-x/no-nodejs-modules` off for the whole project and `no-console` / `unicorn/no-process-exit` off for `src/cli.ts`.
+- **`lib` and `target` are `ES2025`** for the iterator helpers (`Iterator#toArray`), which Node.js 22+ ships.
+- **An unknown configuration key is an error**, so a typo never silently falls back to a default.
+
+## Testing
+
+- `npm test` runs both projects in `scripts/vitest-config.ts`; every `src/**/*.test.ts` runs in `unit-tests`.
+- The integration test spawns `node` several times per case, so its `describe` carries a 60 s timeout for a loaded machine.
+- **CI** — `.github/workflows/ci.yml` runs compile, lint, format, spellcheck, markdown lint and tests on push and PR.
+
+## Tooling
+
+- Root config files are thin re-exports; the logic lives in `scripts/`. The script helpers and custom ESLint rules come from `@mnaoumov/typescript-dev-toolkit`, a dev dependency.
+- **`pinned-versions.json`** — every exact pin and advisory override in `package.json` has an entry with a `check`/`expect` pair saying when it can go. Today: `typescript` 6.0.3 and `overrides.katex`.
