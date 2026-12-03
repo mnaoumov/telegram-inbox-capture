@@ -122,7 +122,7 @@ export function defaultConfigPath(environment: ConfigEnvironment): string {
 export function defaultStateDirectory(environment: ConfigEnvironment): string {
   if (environment.platform === 'win32') {
     const localAppData = nonEmpty(environment.env['LOCALAPPDATA']);
-    if (localAppData !== undefined) {
+    if (localAppData !== null) {
       return join(localAppData, APP_NAME);
     }
   }
@@ -151,7 +151,7 @@ export function parseConfig(raw: unknown, configPath: string, environment: Confi
   const configDirectory = dirname(configPath);
 
   const inboxDirectory = readString(record, 'inboxDirectory');
-  if (inboxDirectory === undefined) {
+  if (inboxDirectory === null) {
     throw new ConfigError('inboxDirectory is required: the folder the inbox note is written to');
   }
   const filesDirectory = readString(record, 'filesDirectory') ?? DEFAULT_FILES_DIRECTORY;
@@ -202,14 +202,14 @@ export function resolvePath(value: string, configDirectory: string, homeDirector
   return value.startsWith('~/') || value.startsWith('~\\') ? join(homeDirectory, value.slice(HOME_PREFIX_LENGTH)) : resolve(configDirectory, value);
 }
 
-function nonEmpty(value: string | undefined): string | undefined {
-  return value === undefined || value === '' ? undefined : value;
+function nonEmpty(value: string | undefined): null | string {
+  return value === undefined || value === '' ? null : value;
 }
 
-function readString(record: Readonly<Record<string, unknown>>, key: string, canBeEmpty = false): string | undefined {
+function readString(record: Readonly<Record<string, unknown>>, key: string, canBeEmpty = false): null | string {
   const value = record[key];
   if (value === undefined) {
-    return undefined;
+    return null;
   }
   if (typeof value !== 'string' || (!canBeEmpty && value === '')) {
     throw new ConfigError(`${key} must be a ${canBeEmpty ? '' : 'non-empty '}string`);
