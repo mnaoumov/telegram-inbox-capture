@@ -22,6 +22,27 @@
       "why": "TypeScript 7 (tsgo) breaks this toolchain: @typescript-eslint's parser crashes on the native API, so type-aware ESLint cannot run on 7. @typescript-eslint peer-requires the range below, so 6.x is the last usable major.",
       "check": "node -e \"process.stdout.write(require('typescript-eslint/package.json').peerDependencies.typescript)\"",
       "expect": ">=4.8.4 <6.1.0"
+    },
+    "glob": {
+      "check": "node -e \"const fs=require('node:fs');for(const p of ['linkinator'])console.log(JSON.parse(fs.readFileSync('node_modules/'+p+'/package.json','utf8')).dependencies.glob)\"",
+      "expect": "^13.0.0",
+      "manualCheck": "Remove the override when every consumer admits glob >=14.0.2. Re-run npm audit and the project gate.",
+      "section": "overrides",
+      "why": "Clears minimatch GHSA-c859-jr93-m5j4 (and glob GHSA-3g3m-2fjr-6pw4), which reach this tree only through glob 10 and 13: linkinator still declare those majors on their newest release, and minimatch has no 9.x or 10.x fix. glob 14 depends on minimatch ^11.0.2, so the lock resolves the patched 11.0.8 or later. Every consumer calls the retained glob, globSync or sync API."
+    },
+    "eslint-plugin-tsdoc": {
+      "check": "node -e \"const fs=require('node:fs');process.stdout.write(JSON.parse(fs.readFileSync('node_modules/eslint-plugin-tsdoc/package.json','utf8')).dependencies['@typescript-eslint/utils'])\"",
+      "expect": "~8.56.0",
+      "manualCheck": "The check reads the @typescript-eslint/utils range eslint-plugin-tsdoc declares. When it admits a typescript-estree on minimatch 11 the override and this entry can go.",
+      "section": "overrides",
+      "why": "Clears minimatch GHSA-c859-jr93-m5j4: eslint-plugin-tsdoc pins @typescript-eslint/utils ~8.56.0, whose typescript-estree keeps minimatch 10, and minimatch has no 10.x fix. typescript-estree 8.56 calls only minimatch(filePath, pattern, { dot: true }), which minimatch 11 keeps."
+    },
+    "@typescript-eslint/typescript-estree": {
+      "check": "node -e \"const fs=require('node:fs');process.stdout.write(JSON.parse(fs.readFileSync('node_modules/@typescript-eslint/typescript-estree/package.json','utf8')).dependencies['minimatch'])\"",
+      "expect": "^11.0.1",
+      "manualCheck": "When the @typescript-eslint/typescript-estree this tree resolves declares minimatch ^11.0.8 or later, the override and this entry can go.",
+      "section": "overrides",
+      "why": "Clears minimatch GHSA-c859-jr93-m5j4: the @typescript-eslint/typescript-estree this tree resolves declares minimatch below 11, which has no fix. It calls only minimatch(), new Minimatch().match() or minimatch.match(), which minimatch 11 keeps."
     }
   }
 }
