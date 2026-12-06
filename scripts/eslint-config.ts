@@ -700,6 +700,13 @@ function getUnicornConfigs(): Linter.Config[] {
       files: allFiles,
       rules: {
         /*
+         * `perfectionist/sort-classes` (see `getPerfectionistConfigs`) puts public methods before private ones and
+         * this rule wants the reverse, so a class with both could pass at most one of them, and `lint:fix` undid any
+         * hand order the other wanted. Keep the perfectionist order, as the shared
+         * `@mnaoumov/typescript-dev-toolkit` configuration does. `scripts/eslint-class-member-order.test.ts` pins it.
+         */
+        'unicorn/consistent-class-member-order': 'off',
+        /*
          * The default style for `node:path` is a default import, but every `node:` module here is imported by
          * name. Configure the rule to enforce the style actually in use.
          */
