@@ -18,6 +18,7 @@ A Node.js service that long-polls a Telegram bot and appends each message from a
 | ----------------- | ------------------------ |
 | Run the service   | `node src/cli.ts`        |
 | One poll round    | `node src/cli.ts --once` |
+| Dependency check  | `npm run check:dependencies` |
 | TypeScript check  | `npm run build:compile`  |
 | Lint              | `npm run lint`           |
 | Lint (fix)        | `npm run lint:fix`       |
@@ -50,9 +51,10 @@ A Node.js service that long-polls a Telegram bot and appends each message from a
 
 - `npm test` runs both projects in `scripts/vitest-config.ts`; every `src/**/*.test.ts` runs in `unit-tests`.
 - The integration test spawns `node` several times per case, so its `describe` carries a 60 s timeout for a loaded machine.
-- **CI** — `.github/workflows/ci.yml` runs compile, lint, format, spellcheck, markdown lint and tests on push and PR.
+- **CI** — `.github/workflows/ci.yml` runs the dependency check, compile, lint, format, spellcheck, markdown lint and tests on push and PR.
 
 ## Tooling
 
 - Root config files are thin re-exports; the logic lives in `scripts/`. The script helpers and custom ESLint rules come from `@mnaoumov/typescript-dev-toolkit`, a dev dependency.
+- **`check:dependencies` is the toolkit's `assertCleanDependencies`**: it fails on an npm audit advisory and on any npm warning during install, a blocked install script included. `allowScripts` in `package.json` denies the dprint and esbuild install scripts, because both tools run from their prebuilt platform packages. Decide a new one with `npm install-scripts approve|deny <pkg>`. An advisory or warning nothing here can fix goes in `dependency-check-exceptions.json` (`advisory` or `warning`, `reason`, `expires`).
 - **`pinned-versions.json`** — every exact pin and advisory override in `package.json` has an entry with a `check`/`expect` pair saying when it can go. Today: `typescript` 6.0.3 and `overrides.katex`.
