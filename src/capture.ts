@@ -606,7 +606,7 @@ function normalizeEntities(text: string, entities: readonly MessageEntity[]): No
     let start = Math.max(0, entity.offset);
     let end = Math.min(text.length, entity.offset + entity.length);
     // Markdown emphasis cannot open or close on whitespace, and Telegram entities often take a trailing space.
-    if (entity.type !== 'pre' && entity.type !== 'blockquote' && entity.type !== 'expandable_blockquote') {
+    if (!['blockquote', 'expandable_blockquote', 'pre'].includes(entity.type)) {
       while (start < end && WHITESPACE.test(text.charAt(start))) {
         start++;
       }
