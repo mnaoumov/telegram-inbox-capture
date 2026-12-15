@@ -14,20 +14,20 @@ A Node.js service that long-polls a Telegram bot and appends each message from a
 
 ## Commands
 
-| Task              | Command                  |
-| ----------------- | ------------------------ |
-| Run the service   | `node src/cli.ts`        |
-| One poll round    | `node src/cli.ts --once` |
-| Dependency check  | `npm run check:dependencies` |
-| TypeScript check  | `npm run build:compile`  |
-| Lint              | `npm run lint`           |
-| Lint (fix)        | `npm run lint:fix`       |
-| Format            | `npm run format`         |
-| Format (check)    | `npm run format:check`   |
-| Spellcheck        | `npm run spellcheck`     |
-| Markdown lint     | `npm run lint:md`        |
-| Test              | `npm run test`           |
-| Test (coverage)   | `npm run test:coverage`  |
+| Task             | Command                      |
+| ---------------- | ---------------------------- |
+| Run the service  | `node src/cli.ts`            |
+| One poll round   | `node src/cli.ts --once`     |
+| Dependency check | `npm run check:dependencies` |
+| TypeScript check | `npm run build:compile`      |
+| Lint             | `npm run lint`               |
+| Lint (fix)       | `npm run lint:fix`           |
+| Format           | `npm run format`             |
+| Format (check)   | `npm run format:check`       |
+| Spellcheck       | `npm run spellcheck`         |
+| Markdown lint    | `npm run lint:md`            |
+| Test             | `npm run test`               |
+| Test (coverage)  | `npm run test:coverage`      |
 
 ## Architecture
 
