@@ -26,6 +26,7 @@
   "type": "module",
   "scripts": {
     "build:compile": "jiti scripts/build-compile.ts",
+    "check:dependencies": "jiti scripts/check-dependencies.ts",
     "commit": "jiti scripts/commit.ts",
     "format": "jiti scripts/format.ts",
     "format:check": "jiti scripts/format-check.ts",
@@ -39,6 +40,10 @@
     "test": "jiti scripts/test.ts",
     "test:coverage": "jiti scripts/test-coverage.ts",
     "test:watch": "jiti scripts/test-watch.ts"
+  },
+  "allowScripts": {
+    "dprint": false,
+    "esbuild": false
   },
   "overrides": {
     "@typescript-eslint/typescript-estree": {
