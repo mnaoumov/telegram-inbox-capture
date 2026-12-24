@@ -29,7 +29,8 @@ const CLASS_WITH_PUBLIC_AND_PRIVATE_METHODS = `export class Counter {
 }
 `;
 
-describe('ESLint configuration on class member order', () => {
+// Loading the whole ESLint configuration takes seconds on a machine busy with bulk work.
+describe('ESLint configuration on class member order', { timeout: 60_000 }, () => {
   it('should leave nothing to report after lint:fix on a class with public and private methods', async () => {
     const result = await lintClass(configs);
     expect(result.messages).toEqual([]);

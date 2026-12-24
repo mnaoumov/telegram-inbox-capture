@@ -8,6 +8,25 @@
  * The long-poll loop is `src/cli.ts`.
  */
 
+import {
+  basename,
+  dirname,
+  extname,
+  resolve
+} from 'node:path';
+
+import type { CaptureRoute } from './routes.ts';
+
+import {
+  expandDates,
+  formatDate
+} from './dates.ts';
+import {
+  buildRouteAppend,
+  matchPrefix,
+  renderNoteTemplate
+} from './routes.ts';
+
 const BYTES_PER_MEGABYTE = 1_048_576;
 const MAX_DOWNLOAD_MEGABYTES = 20;
 const MILLISECONDS_PER_HOUR = 3_600_000;
@@ -25,11 +44,10 @@ export const DELETE_WINDOW_MILLISECONDS = DELETE_WINDOW_HOURS * MILLISECONDS_PER
 
 const RANDOM_ID_LENGTH = 12;
 const RANDOM_ID_ALPHABET = 'abcdefghijklmnopqrstuvwxyz0123456789';
-const DATE_PART_WIDTH = 2;
 const MILLISECONDS_PER_SECOND = 1000;
 const LINK_TEXT_SPECIAL = /[\\[\]_*`]/gu;
+const IMAGE_EXTENSION = /\.(?:avif|bmp|gif|jpe?g|png|svg|webp)$/u;
 const WHITESPACE = /\s/u;
-const DATE_TOKENS = /YYYY|MM|DD|HH|mm|ss/gu;
 const SECTION_PLACEHOLDERS = /\{\{(?:date|files|text)\}\}/gu;
 const PLACEHOLDER_BRACES = '{{'.length;
 
@@ -52,6 +70,7 @@ export interface CaptureContext {
   readonly format: NoteFormat;
   readonly now: () => Date;
   readonly randomId: () => string;
+  readonly routing: CaptureRouting;
 }
 
 /**
@@ -81,6 +100,26 @@ export interface CaptureOutcome {
    * Whether a section was appended to the note.
    */
   readonly written: boolean;
+}
+
+/**
+ * What {@link processUpdate} needs to send a message to a route's note.
+ */
+export interface CaptureRouting {
+  /**
+   * The route of each album seen, by `media_group_id`. Telegram sends an album as one message per file and puts the
+   * caption, so the prefix, on one of them only.
+   */
+  readonly albums: Map<string, CaptureRoute>;
+  /**
+   * Gives the file system of one note and its files folder, both absolute paths.
+   */
+  readonly openFileSystem: (notePath: string, filesDirectory: string) => CaptureFileSystem;
+  /**
+   * Reads a note template, or gives `null` when it cannot be read.
+   */
+  readonly readTemplate: (path: string) => null | string;
+  readonly routes: readonly CaptureRoute[];
 }
 
 /**
@@ -126,7 +165,7 @@ export interface MessageEntity {
  */
 export interface NoteFormat {
   /**
-   * The heading date, with the tokens `YYYY`, `MM`, `DD`, `HH`, `mm` and `ss`, in local time.
+   * The heading date, with the tokens `YYYY`, `MM`, `DD`, `HH`, `mm`, `ss` and `Z`, in local time.
    */
   readonly dateFormat: string;
   /**
@@ -171,6 +210,10 @@ export interface TelegramMessage {
   readonly files: readonly FilePick[];
   readonly fromId: null | number;
   readonly fromIsBot: boolean;
+  /**
+   * The album the message belongs to, or `null`.
+   */
+  readonly mediaGroupId: null | string;
   readonly messageId: number;
   readonly text: null | string;
   /**
@@ -185,6 +228,24 @@ export interface TelegramMessage {
 export interface TelegramUpdate {
   readonly message: null | TelegramMessage;
   readonly updateId: number;
+}
+
+/**
+ * Where one message goes: the inbox note, or a route's note.
+ */
+interface Destination {
+  /**
+   * The message text as Markdown, a route's prefix stripped.
+   */
+  readonly body: string;
+  readonly buildAppend: (text: string, fileLines: readonly string[]) => string;
+  readonly embedImages: boolean;
+  readonly filesLinkPrefix: string;
+  readonly fileSystem: CaptureFileSystem;
+  /**
+   * How the log line says where the message went.
+   */
+  readonly written: string;
 }
 
 interface MarkerSpec {
@@ -211,6 +272,8 @@ export const DEFAULT_NOTE_FORMAT: NoteFormat = {
   sectionDelimiter: '\n\n***\n\n',
   sectionTemplate: '## {{date}}\n\n{{text}}\n\n{{files}}\n'
 };
+
+const DEFAULT_ROUTE_NOTE_TEMPLATE = '# {{title}}\n';
 
 const UNSUPPORTED_KINDS = ['sticker', 'location', 'venue', 'contact', 'poll', 'dice', 'game', 'story', 'invoice'] as const;
 
@@ -321,38 +384,6 @@ export function fileLink(originalName: string, savedName: string, filesLinkPrefi
 }
 
 /**
- * Formats a date in local time with the tokens `YYYY`, `MM`, `DD`, `HH`, `mm` and `ss`; any other text is kept.
- *
- * @param date - The date.
- * @param pattern - The pattern.
- * @returns The formatted date.
- */
-export function formatDate(date: Date, pattern: string): string {
-  return pattern.replaceAll(DATE_TOKENS, (token) => {
-    switch (token) {
-      case 'DD': {
-        return pad(date.getDate());
-      }
-      case 'HH': {
-        return pad(date.getHours());
-      }
-      case 'mm': {
-        return pad(date.getMinutes());
-      }
-      case 'MM': {
-        return pad(date.getMonth() + 1);
-      }
-      case 'ss': {
-        return pad(date.getSeconds());
-      }
-      default: {
-        return String(date.getFullYear());
-      }
-    }
-  });
-}
-
-/**
  * Decides whether a sender may write to the inbox: a real user on the allow-list, in a private chat with the bot.
  *
  * @param message - The message.
@@ -410,6 +441,7 @@ export function parseMessage(value: unknown): null | TelegramMessage {
     files,
     fromId: from !== null && typeof from['id'] === 'number' ? from['id'] : null,
     fromIsBot: from?.['is_bot'] === true,
+    mediaGroupId: typeof value['media_group_id'] === 'string' ? value['media_group_id'] : null,
     messageId: value['message_id'],
     text,
     unsupportedKind
@@ -482,7 +514,7 @@ export function pickFiles(message: Readonly<Record<string, unknown>>): FilePick[
  * this update are removed and the error is thrown, so the caller retries the update and leaves no orphan behind.
  *
  * @param update - The update.
- * @param context - The API, file system, clock, note format and allow-list.
+ * @param context - The API, file system, clock, note format, routes and allow-list.
  * @returns What was done.
  */
 export async function processUpdate(update: TelegramUpdate, context: CaptureContext): Promise<CaptureOutcome> {
@@ -494,7 +526,9 @@ export async function processUpdate(update: TelegramUpdate, context: CaptureCont
     const from = message.fromId === null ? 'unknown sender' : `user ${String(message.fromId)}`;
     return { deleteTarget: null, summary: `update ${String(update.updateId)}: ignored, ${from} in a ${message.chatType} chat is not allowed`, written: false };
   }
-  const body = message.text === null ? entitiesToMarkdown(message.caption ?? '', message.captionEntities) : entitiesToMarkdown(message.text, message.entities);
+  const date = new Date(message.date * MILLISECONDS_PER_SECOND);
+  const destination = chooseDestination(message, date, context);
+  const { body, fileSystem } = destination;
   const fileLines: string[] = [];
   const saved: string[] = [];
   let isComplete = message.unsupportedKind === null;
@@ -511,32 +545,52 @@ export async function processUpdate(update: TelegramUpdate, context: CaptureCont
         isComplete = false;
         continue;
       }
-      const savedName = uniqueName(context, chooseExtension(file.originalName, remote.filePath));
-      context.fileSystem.writeFile(savedName, await context.api.downloadFile(remote.filePath));
+      const savedName = uniqueName(context.randomId, fileSystem, chooseExtension(file.originalName, remote.filePath));
+      fileSystem.writeFile(savedName, await context.api.downloadFile(remote.filePath));
       saved.push(savedName);
-      fileLines.push(fileLink(file.originalName, savedName, context.format.filesLinkPrefix));
+      const embedMark = destination.embedImages && IMAGE_EXTENSION.test(savedName) ? '!' : '';
+      fileLines.push(`${embedMark}${fileLink(file.originalName, savedName, destination.filesLinkPrefix)}`);
     }
   } catch (error) {
     for (const name of saved) {
-      context.fileSystem.removeFile(name);
+      fileSystem.removeFile(name);
     }
     throw error;
   }
   const text = message.unsupportedKind === null
     ? body
     : [body, `(A Telegram ${message.unsupportedKind} message, which this service does not save; it stays in the chat.)`].filter((part) => part !== '').join('\n\n');
-  const date = new Date(message.date * MILLISECONDS_PER_SECOND);
-  const section = renderSection(date, text, fileLines, context.format);
-  context.fileSystem.appendNote(buildAppend(context.fileSystem.readNote(), section, context.format));
+  fileSystem.appendNote(destination.buildAppend(text, fileLines));
   const age = context.now().getTime() - date.getTime();
   const id = `update ${String(update.updateId)}, message ${String(message.messageId)}`;
   const files = saved.length === 0 ? '' : `, ${String(saved.length)} file(s)`;
   if (!isComplete) {
-    return { deleteTarget: null, summary: `${id}: written${files}, kept in the chat (not everything could be saved)`, written: true };
+    return { deleteTarget: null, summary: `${id}: ${destination.written}${files}, kept in the chat (not everything could be saved)`, written: true };
   }
   return age >= DELETE_WINDOW_MILLISECONDS
-    ? { deleteTarget: null, summary: `${id}: written${files}, kept in the chat (older than 48 h, which a bot cannot delete)`, written: true }
-    : { deleteTarget: { chatId: message.chatId, messageId: message.messageId }, summary: `${id}: written${files}`, written: true };
+    ? { deleteTarget: null, summary: `${id}: ${destination.written}${files}, kept in the chat (older than 48 h, which a bot cannot delete)`, written: true }
+    : { deleteTarget: { chatId: message.chatId, messageId: message.messageId }, summary: `${id}: ${destination.written}${files}`, written: true };
+}
+
+/**
+ * Renders one section of a route's note. Unlike {@link renderSection}, a placeholder with nothing to show takes the
+ * white space before it with it, so a message with no file leaves no blank lines behind.
+ *
+ * @param date - The message date.
+ * @param text - The message text as Markdown.
+ * @param fileLines - One line per file.
+ * @param route - The route.
+ * @returns The section.
+ */
+export function renderRouteSection(date: Date, text: string, fileLines: readonly string[], route: CaptureRoute): string {
+  let template = route.sectionTemplate;
+  if (text === '') {
+    template = template.replaceAll(/\s*\{\{text\}\}/gu, '');
+  }
+  if (fileLines.length === 0) {
+    template = template.replaceAll(/\s*\{\{files\}\}/gu, '');
+  }
+  return renderSection(date, text, fileLines, { ...DEFAULT_NOTE_FORMAT, dateFormat: route.dateFormat, sectionTemplate: template });
 }
 
 /**
@@ -556,6 +610,37 @@ export function renderSection(date: Date, text: string, fileLines: readonly stri
     text
   };
   return format.sectionTemplate.replaceAll(SECTION_PLACEHOLDERS, (placeholder) => values[placeholder.slice(PLACEHOLDER_BRACES, -PLACEHOLDER_BRACES)] ?? placeholder);
+}
+
+function chooseDestination(message: TelegramMessage, date: Date, context: CaptureContext): Destination {
+  const source = message.text ?? message.caption ?? '';
+  const entities = message.text === null ? message.captionEntities : message.entities;
+  const { albums, routes } = context.routing;
+  for (const route of routes) {
+    const length = matchPrefix(source, route.prefixes);
+    // The prefix alone, with no text and no file, says nothing to file: it goes to the inbox as it was sent.
+    if (length === 0 || (length === source.length && message.files.length === 0)) {
+      continue;
+    }
+    if (message.mediaGroupId !== null) {
+      albums.set(message.mediaGroupId, route);
+    }
+    const shifted = entities.map((entity) => ({ ...entity, offset: entity.offset - length }));
+    return routeDestination(route, entitiesToMarkdown(source.slice(length), shifted), date, context);
+  }
+  const body = entitiesToMarkdown(source, entities);
+  const albumRoute = message.mediaGroupId === null ? undefined : albums.get(message.mediaGroupId);
+  if (albumRoute !== undefined) {
+    return routeDestination(albumRoute, body, date, context);
+  }
+  return {
+    body,
+    buildAppend: (text, fileLines) => buildAppend(context.fileSystem.readNote(), renderSection(date, text, fileLines, context.format), context.format),
+    embedImages: false,
+    filesLinkPrefix: context.format.filesLinkPrefix,
+    fileSystem: context.fileSystem,
+    written: 'written'
+  };
 }
 
 function isQuote(entity: NormalizedEntity): boolean {
@@ -631,10 +716,6 @@ function overLimitLine(name: string, size: null | number): string {
   return `${name} (${shown}) is over the Bot API's 20 MB download limit, so it stays in the Telegram chat.`;
 }
 
-function pad(value: number): string {
-  return String(value).padStart(DATE_PART_WIDTH, '0');
-}
-
 function parseEntities(value: unknown): MessageEntity[] {
   if (!Array.isArray(value)) {
     return [];
@@ -654,10 +735,30 @@ function parseEntities(value: unknown): MessageEntity[] {
   return entities;
 }
 
-function uniqueName(context: CaptureContext, extension: string): string {
+function routeDestination(route: CaptureRoute, body: string, date: Date, context: CaptureContext): Destination {
+  const notePath = expandDates(route.note, date);
+  const filesDirectory = expandDates(route.filesDirectory, date);
+  const fileSystem = context.routing.openFileSystem(notePath, resolve(dirname(notePath), filesDirectory));
+  const title = basename(notePath, extname(notePath));
+  return {
+    body,
+    buildAppend: (text, fileLines): string => {
+      const note = fileSystem.readNote();
+      const template = (note ?? '').trim() === '' && route.noteTemplateFile !== null ? context.routing.readTemplate(route.noteTemplateFile) : null;
+      const header = renderNoteTemplate(template ?? DEFAULT_ROUTE_NOTE_TEMPLATE, title, context.now());
+      return buildRouteAppend(note, header, route.heading, renderRouteSection(date, text, fileLines, route));
+    },
+    embedImages: route.embedImages,
+    filesLinkPrefix: `./${filesDirectory}/`,
+    fileSystem,
+    written: `written to ${basename(notePath)}`
+  };
+}
+
+function uniqueName(randomId: () => string, fileSystem: CaptureFileSystem, extension: string): string {
   for (;;) {
-    const name = `${context.randomId()}${extension}`;
-    if (!context.fileSystem.fileExists(name)) {
+    const name = `${randomId()}${extension}`;
+    if (!fileSystem.fileExists(name)) {
       return name;
     }
   }

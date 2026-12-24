@@ -54,6 +54,17 @@ interface Run {
   readonly stdout: string;
 }
 
+interface RunOptions {
+  /**
+   * More command-line arguments.
+   */
+  readonly arguments?: readonly string[];
+  /**
+   * More settings for the configuration file.
+   */
+  readonly settings?: Readonly<Record<string, unknown>>;
+}
+
 interface SavedState {
   readonly offset: number;
 }
@@ -138,6 +149,37 @@ describe('cli.ts', { timeout: 60_000 }, () => {
     expect(existsSync(join(directory, 'state', 'capture.lock'))).toBe(false);
   });
 
+  it('writes a message with a route prefix into the day note, and still captures when the template is missing', async () => {
+    const now = Math.floor(Date.now() / SECONDS);
+    updates = [
+      { message: message(1, now, { text: 'Дн первая мысль' }), update_id: 10 },
+      { message: message(2, now, { caption: 'd вид', photo: [{ file_id: 'p', file_size: 8 }] }), update_id: 11 },
+      { message: message(3, now, { text: 'plain' }), update_id: 12 }
+    ];
+    const run = await runCli({
+      settings: {
+        routes: [{
+          filesDirectory: 'files/{{date:YYYY}}',
+          heading: '## Raw',
+          note: 'diary/{{date:YYYY}}/day.md',
+          noteTemplateFile: 'missing.md',
+          prefixes: ['дн', 'd']
+        }]
+      }
+    });
+    expect(run.status).toBe(0);
+    const year = String(new Date(now * SECONDS).getFullYear());
+    const note = readFileSync(join(directory, 'diary', year, 'day.md'), 'utf-8');
+    expect(note).toMatch(/^# day\n\n## Raw\n\n\*\*\d\d:\d\d\*\*\n\nпервая мысль\n\n\*\*\d\d:\d\d\*\*\n\nвид\n\n\[photo\.jpg\]/u);
+    expect(readdirSync(join(directory, 'diary', year, 'files', year))).toHaveLength(1);
+    const inbox = readFileSync(join(directory, 'inbox', 'Telegram.md'), 'utf-8');
+    expect(inbox).toContain('plain');
+    expect(inbox).not.toContain('мысль');
+    const log = readFileSync(join(directory, 'state', 'capture.log'), 'utf-8');
+    expect(log).toContain('cannot read the note template');
+    expect(log).not.toContain('мысль');
+  });
+
   it('asks from the saved offset next time and logs a gap', async () => {
     await runCli();
     updates = [{ message: message(4, Math.floor(Date.now() / SECONDS), { text: 'late' }), update_id: 20 }];
@@ -171,17 +213,17 @@ describe('cli.ts', { timeout: 60_000 }, () => {
     expect(received).toHaveLength(0);
   });
   it('refuses a missing or invalid configuration', async () => {
-    const missing = await runCli(['--config', join(directory, 'nope.json')]);
+    const missing = await runCli({ arguments: ['--config', join(directory, 'nope.json')] });
     expect(missing.status).toBe(2);
     expect(missing.stderr).toContain('cannot read the configuration');
     writeFileSync(join(directory, 'bad.json'), '{"inboxDirectory": "x"}');
-    const invalid = await runCli(['--config', join(directory, 'bad.json')]);
+    const invalid = await runCli({ arguments: ['--config', join(directory, 'bad.json')] });
     expect(invalid.status).toBe(2);
     expect(invalid.stderr).toContain('allowedUserIds is required');
   });
 
   it('prints its usage', async () => {
-    const run = await runCli(['--help']);
+    const run = await runCli({ arguments: ['--help'] });
     expect(run.status).toBe(0);
     expect(run.stdout).toContain('--config <path>');
   });
@@ -191,7 +233,7 @@ function message(id: number, date: number, fields: Record<string, unknown>): Rec
   return { chat: { id: OWNER, type: 'private' }, date, from: { id: OWNER, is_bot: false }, message_id: id, ...fields };
 }
 
-async function runCli(extraArguments: readonly string[] = []): Promise<Run> {
+async function runCli(options: RunOptions = {}): Promise<Run> {
   const { port } = server.address() as AddressInfo;
   const configPath = join(directory, 'config.json');
   if (!existsSync(configPath)) {
@@ -202,11 +244,12 @@ async function runCli(extraArguments: readonly string[] = []): Promise<Run> {
         apiBase: `http://127.0.0.1:${String(port)}`,
         filesDirectory: 'files',
         inboxDirectory: 'inbox',
-        stateDirectory: 'state'
+        stateDirectory: 'state',
+        ...options.settings
       })
     );
   }
-  const child = spawn(process.execPath, [CLI, '--once', ...extraArguments], {
+  const child = spawn(process.execPath, [CLI, '--once', ...(options.arguments ?? [])], {
     env: { ...env, TELEGRAM_INBOX_CAPTURE_CONFIG: configPath },
     windowsHide: true
   });
