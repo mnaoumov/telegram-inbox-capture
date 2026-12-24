@@ -16,6 +16,8 @@ It is a small Node.js service with no runtime dependencies. It runs whether or n
 4. Saves photos, documents, videos, audio, voice messages and animations into the files folder, each under a random 12-character name, linked by its original name.
 5. Deletes the message from the chat.
 
+A message can also go to another note, such as today's daily note, when it opens with a prefix you choose. See [Routes](#routes).
+
 Some messages stay in the chat, on purpose, with a line in the note saying why:
 
 - a file over the Bot API's 20 MB download limit;
@@ -65,7 +67,8 @@ A fuller example is [`examples/config.json`](examples/config.json).
 | `noteHeader` | `# Telegram` and two blank lines | The text a new note starts with. |
 | `sectionTemplate` | `## {{date}}`, a blank line, `{{text}}`, a blank line, `{{files}}` | One section. `{{text}}` and `{{files}}` are required; `{{date}}` is optional. |
 | `sectionDelimiter` | a blank line, `***`, a blank line | What goes between two sections. |
-| `dateFormat` | `YYYY-MM-DD HH-mm-ss` | The `{{date}}` format, in local time, with the tokens `YYYY`, `MM`, `DD`, `HH`, `mm` and `ss`. |
+| `dateFormat` | `YYYY-MM-DD HH-mm-ss` | The `{{date}}` format, in local time, with the tokens `YYYY`, `MM`, `DD`, `HH`, `mm`, `ss` and `Z` (the offset from UTC, such as `-06:00`). |
+| `routes` | none | Prefixes that send a message to another note. See [Routes](#routes). |
 | `stateDirectory` | see below | Where the offset, the lock and the log live. |
 | `apiBase` | `https://api.telegram.org` | The Bot API server, for a [local Bot API server](https://github.com/tdlib/telegram-bot-api). |
 
@@ -74,6 +77,46 @@ Paths may start with `~` for your home folder, and a relative path is relative t
 The configuration file is `--config <path>`, else the `TELEGRAM_INBOX_CAPTURE_CONFIG` variable, else `telegram-inbox-capture/config.json` under `XDG_CONFIG_HOME` or `~/.config`.
 
 The state folder holds `state.json` (the update offset), `capture.lock` (one instance at a time) and `capture.log` (rotated at 1 MB). It defaults to `%LOCALAPPDATA%\telegram-inbox-capture` on Windows, and to `telegram-inbox-capture` under `XDG_STATE_HOME` or `~/.local/state` elsewhere.
+
+### Routes
+
+A route sends a message to a note other than the inbox when its first word is one of the route's prefixes. The prefix is stripped. This one keeps a diary: `d Slept well` goes to today's note.
+
+```json
+{
+  "allowedUserIds": [123456789],
+  "inboxDirectory": "~/Notes/Inbox",
+  "routes": [
+    {
+      "prefixes": ["d", "diary"],
+      "note": "~/Notes/Diary/{{date:YYYY}}/{{date:YYYY-MM-DD}}.md",
+      "heading": "## Log",
+      "filesDirectory": "attachments/{{date:YYYY-MM-DD}}",
+      "embedImages": true
+    }
+  ]
+}
+```
+
+| Setting | Default | Meaning |
+| --- | --- | --- |
+| `prefixes` | required | The first words that choose this route, one word each. Case does not matter, since a phone capitalizes the first word. |
+| `note` | required | The note's path. `{{date:PATTERN}}` is the message date, with the tokens of `dateFormat`. |
+| `heading` | none | The heading line to write under, such as `## Log`. It is added at the end of the note when the note does not already end in that section. |
+| `filesDirectory` | `telegram-files` | The folder files are saved to, relative to the note's folder. It may hold `{{date:PATTERN}}`. |
+| `embedImages` | `false` | Show images in the note (`![name](...)`) instead of linking them. |
+| `noteTemplateFile` | none | The template a missing note is made from. Without one, the note starts with its name as the title. |
+| `sectionTemplate` | `**{{date}}**`, a blank line, `{{text}}`, a blank line, `{{files}}` | One message. An empty `{{text}}` or `{{files}}` leaves no blank lines behind. |
+| `dateFormat` | `HH:mm` | The `{{date}}` format of a message. |
+
+In a template, `{{title}}` is the note's name and `{{date:PATTERN}}` is the current time. An Obsidian [Templater](https://github.com/SilentVoid13/Templater) template works too, within limits:
+
+- `tp.file.title` and `tp.date.now("PATTERN")` are resolved;
+- the note starts with what is above `tp.file.cursor()`, so prompts below it are left out;
+- a script block (`<%* ... %>`) is dropped, not run;
+- any other tag is kept as it is.
+
+Every photo of an album follows the one that carries the caption. A message that is only the prefix goes to the inbox.
 
 ## Usage
 
@@ -137,9 +180,9 @@ launchctl bootstrap "gui/$(id -u)" ~/Library/LaunchAgents/com.github.mnaoumov.te
 | Tool | Features | How `Telegram Inbox Capture` differs |
 | --- | --- | --- |
 | [`Flowtaker Inbox`](https://community.obsidian.md/plugins/flowtaker-inbox) | Obsidian plugin; runs the bot inside Obsidian; polls every 30 seconds; creates files in the vault | Same goal; runs outside any note app, so capture works while Obsidian is closed; appends to one note; deletes captured messages |
-| [`Telegram Inbox`](https://community.obsidian.md/plugins/telegram-inbox) | Obsidian plugin; adds messages from a bot to the daily note | Same goal; runs outside Obsidian; saves files; deletes captured messages |
+| [`Telegram Inbox`](https://community.obsidian.md/plugins/telegram-inbox) | Obsidian plugin; adds messages from a bot to the daily note | Same goal, with daily notes by prefix; runs outside Obsidian; saves files; deletes captured messages |
 | [`Telegram Sync`](https://community.obsidian.md/plugins/telegram-sync) | Obsidian plugin; saves messages as separate notes or appends them to a note | Same goal, outside Obsidian, so capture works while Obsidian is closed; omits: one note per message |
-| [`telejournal`](https://github.com/hugobatista/telejournal) | Python bot; journals private messages into daily notes; local vault, GitHub, OneDrive or Google Drive storage | Same goal; one inbox note rather than daily notes; local folder only; no Python needed |
+| [`telejournal`](https://github.com/hugobatista/telejournal) | Python bot; journals private messages into daily notes; local vault, GitHub, OneDrive or Google Drive storage | Same goal; one inbox note, with daily notes by prefix; local folder only; no Python needed |
 | [`tg2obsidian`](https://github.com/dimonier/tg2obsidian) | Python bot; pulls new messages from a Telegram chat or group into an Obsidian vault on the local machine | Same goal; no Python needed; one inbox note with the files beside it; deletes captured messages |
 
 Last searched for similar tools on 2026-11-30.

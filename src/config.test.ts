@@ -60,6 +60,7 @@ describe('parseConfig', () => {
       filesDirectory: join(HOME, 'Inbox', 'telegram-files'),
       format: { ...DEFAULT_NOTE_FORMAT, filesLinkPrefix: './telegram-files/' },
       notePath: join(HOME, 'Inbox', 'Telegram.md'),
+      routes: [],
       stateDirectory: join(HOME, '.local', 'state', 'telegram-inbox-capture')
     });
   });
@@ -90,6 +91,53 @@ describe('parseConfig', () => {
     expect(config.format).toEqual({ dateFormat: 'YYYY', filesLinkPrefix: './media/telegram/', noteHeader: '', sectionDelimiter: '', sectionTemplate: '{{text}} {{files}}' });
     expect(config.notePath).toBe(join(resolve('/vault/Inbox'), 'Inbox.md'));
     expect(config.stateDirectory).toBe(join(HOME, '.config', 'telegram-inbox-capture', 'state'));
+  });
+
+  it('reads a route, filling in its defaults', () => {
+    const minimal = { note: 'daily/{{date:YYYY}}.md', prefixes: ['d'] };
+    const full = {
+      dateFormat: 'ss',
+      embedImages: true,
+      filesDirectory: String.raw`.\media\{{date:DD}}\\`,
+      heading: '## Log',
+      note: '~/d.md',
+      noteTemplateFile: '~/t.md',
+      prefixes: ['дн', 'd'],
+      sectionTemplate: '{{text}}{{files}}'
+    };
+    const config = parseConfig({ allowedUserIds: [1], inboxDirectory: 'x', routes: [minimal, full] }, CONFIG_PATH, LINUX);
+    expect(config.routes).toEqual([
+      {
+        dateFormat: 'HH:mm',
+        embedImages: false,
+        filesDirectory: 'telegram-files',
+        heading: null,
+        note: join(HOME, '.config', 'telegram-inbox-capture', 'daily', '{{date:YYYY}}.md'),
+        noteTemplateFile: null,
+        prefixes: ['d'],
+        sectionTemplate: '**{{date}}**\n\n{{text}}\n\n{{files}}\n'
+      },
+      { ...full, filesDirectory: 'media/{{date:DD}}', note: join(HOME, 'd.md'), noteTemplateFile: join(HOME, 't.md') }
+    ]);
+  });
+
+  it.each([
+    [{}, 'routes must be a list'],
+    [['x'], 'routes[0]: a route must be a JSON object'],
+    [[{ note: 'a', prefixes: ['d'] }, { typo: 1 }], 'routes[1]: unknown setting(s): typo'],
+    [[{ prefixes: ['d'] }], 'routes[0]: note is required'],
+    [[{ note: 'a' }], 'routes[0]: prefixes is required'],
+    [[{ note: 'a', prefixes: [] }], 'routes[0]: prefixes is required'],
+    [[{ note: 'a', prefixes: ['two words'] }], 'routes[0]: prefixes holds "two words"'],
+    [[{ note: 'a', prefixes: [5] }], 'routes[0]: prefixes holds 5'],
+    [[{ heading: 'Log', note: 'a', prefixes: ['d'] }], 'routes[0]: heading must be one Markdown heading line'],
+    [[{ embedImages: 'yes', note: 'a', prefixes: ['d'] }], 'routes[0]: embedImages must be true or false'],
+    [[{ filesDirectory: '/abs', note: 'a', prefixes: ['d'] }], 'routes[0]: filesDirectory must be relative'],
+    [[{ note: 'a', prefixes: ['d'], sectionTemplate: 'x' }], 'routes[0]: sectionTemplate must contain']
+  ])('refuses the routes %j', (routes, message) => {
+    const raw = { allowedUserIds: [1], inboxDirectory: 'x', routes };
+    expect(() => parseConfig(raw, CONFIG_PATH, LINUX)).toThrow(ConfigError);
+    expect(() => parseConfig(raw, CONFIG_PATH, LINUX)).toThrow(message);
   });
 
   it.each([

@@ -54,6 +54,7 @@ import { parseArgs } from 'node:util';
 import type {
   CaptureApi,
   CaptureFileSystem,
+  CaptureRouting,
   DeleteTarget,
   RemoteFile,
   TelegramUpdate
@@ -189,30 +190,20 @@ const api: CaptureApi = {
   }
 };
 
-const fileSystem: CaptureFileSystem = {
-  appendNote: (text) => {
-    // One write of the whole section, flushed, so an editor or a sync tool never sees half of it.
-    mkdirSync(dirname(config.notePath), { recursive: true });
-    const descriptor = openSync(config.notePath, 'a');
+const fileSystem = openFileSystem(config.notePath, config.filesDirectory);
+const routing: CaptureRouting = {
+  albums: new Map(),
+  openFileSystem,
+  readTemplate: (path) => {
     try {
-      writeSync(descriptor, Buffer.from(text, 'utf-8'));
-      fsyncSync(descriptor);
-    } finally {
-      closeSync(descriptor);
+      return readFileSync(path, 'utf-8');
+    } catch (error) {
+      // The message matters more than the template: the note is made with a plain title instead.
+      log(`cannot read the note template ${path}: ${describe(error)}`);
+      return null;
     }
   },
-  fileExists: (name) => existsSync(join(config.filesDirectory, name)),
-  readNote: () => (existsSync(config.notePath) ? readFileSync(config.notePath, 'utf-8') : null),
-  removeFile: (name) => {
-    rmSync(join(config.filesDirectory, name), { force: true });
-  },
-  writeFile: (name, bytes) => {
-    mkdirSync(config.filesDirectory, { recursive: true });
-    // A dot name is hidden from most note apps until the rename, so they never index a half-written file.
-    const partial = join(config.filesDirectory, `.${name}.part`);
-    writeFileSync(partial, bytes);
-    renameSync(partial, join(config.filesDirectory, name));
-  }
+  routes: config.routes
 };
 
 const loop = new LoopState();
@@ -339,7 +330,8 @@ async function hasCapturedAll(updates: readonly TelegramUpdate[]): Promise<boole
         fileSystem,
         format: config.format,
         now: () => new Date(),
-        randomId: () => makeRandomId(randomBytes)
+        randomId: () => makeRandomId(randomBytes),
+        routing
       });
       loop.offset = update.updateId + 1;
       saveState({ offset: loop.offset });
@@ -418,6 +410,34 @@ function log(line: string): void {
   } catch {
     // The log is a convenience; capture never stops over it.
   }
+}
+
+function openFileSystem(notePath: string, filesDirectory: string): CaptureFileSystem {
+  return {
+    appendNote: (text): void => {
+      // One write of the whole section, flushed, so an editor or a sync tool never sees half of it.
+      mkdirSync(dirname(notePath), { recursive: true });
+      const descriptor = openSync(notePath, 'a');
+      try {
+        writeSync(descriptor, Buffer.from(text, 'utf-8'));
+        fsyncSync(descriptor);
+      } finally {
+        closeSync(descriptor);
+      }
+    },
+    fileExists: (name) => existsSync(join(filesDirectory, name)),
+    readNote: () => (existsSync(notePath) ? readFileSync(notePath, 'utf-8') : null),
+    removeFile: (name): void => {
+      rmSync(join(filesDirectory, name), { force: true });
+    },
+    writeFile: (name, bytes): void => {
+      mkdirSync(filesDirectory, { recursive: true });
+      // A dot name is hidden from most note apps until the rename, so they never index a half-written file.
+      const partial = join(filesDirectory, `.${name}.part`);
+      writeFileSync(partial, bytes);
+      renameSync(partial, join(filesDirectory, name));
+    }
+  };
 }
 
 function readFileSafely(path: string): string {

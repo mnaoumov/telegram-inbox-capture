@@ -32,6 +32,8 @@ A Node.js service that long-polls a Telegram bot and appends each message from a
 ## Architecture
 
 - **`src/capture.ts`** — the capture itself, pure: parsing updates, entities to Markdown, the section template, the append rule, and `processUpdate`, which takes its Bot API, file system, clock and note format as parameters. All of its behavior is unit-tested in `src/capture.test.ts`.
+- **`src/routes.ts`** — the routes: prefix matching, the note template and what to append under a route's heading. Pure; `src/routes.test.ts`.
+- **`src/dates.ts`** — the date tokens and the `{{date:PATTERN}}` placeholder. Pure; `src/dates.test.ts`.
 - **`src/config.ts`** — reads and checks the configuration file, fills in the defaults and resolves the paths (`~`, relative to the configuration file). Pure; `src/config.test.ts`.
 - **`src/cli.ts`** — the poll loop: the real `fetch` calls, the file writes, the lock, the offset in `state.json`, the log, the backoff. Its integration test, `src/cli.integration.test.ts`, starts the real CLI with `--once` against a fake Bot API on 127.0.0.1.
 - **`src/redact.ts`** — keeps the bot token out of every log line and error.
@@ -42,6 +44,9 @@ A Node.js service that long-polls a Telegram bot and appends each message from a
 - **The order per update is load-bearing**: files, then the section in one flushed append, then the saved offset, then the delete. A crash can write a section twice, never lose one. A failed download removes the files already saved for that update and throws, so the update is retried whole.
 - **A message is deleted only when everything in it was saved** and it is younger than 48 hours (the Bot API's limit for deleting an incoming private message). Anything else stays in the chat, with a line in the note saying why.
 - **A file is saved under a random 12-character name** and linked by its original name, so names never collide and the sender's file name never reaches the file system.
+- **A note is only ever appended to**, a route's note too, so an editor holding it open never loses text. A route whose heading is no longer the last one of its level writes the heading again rather than inserting into the middle of the note.
+- **A route never blocks a capture**: a template that cannot be read is logged and replaced by a plain title, and an unknown Templater tag is left in the note where it is seen.
+- **An album is one message per file with the caption on one of them**, so the route of an album is remembered by `media_group_id`, in memory only. After a restart in the middle of an album, the rest of it goes to the inbox.
 - **`null` means "no value"** throughout, as in the Bot API; the shared ESLint configuration already turns `unicorn/no-null` off. `camelcase` ignores properties because Bot API fields are snake_case.
 - **ESLint is the shared `defineEslintConfigs()`** from `@mnaoumov/typescript-dev-toolkit/linters/eslint-config`, which also supplies the ESLint plugins, so none of them is a devDependency here. `scripts/eslint-config.ts` holds only `customConfigs`: the JSDoc / TSDoc rules for `src/`, the `unicorn` rules the shared floor (ES2022) turns off and this ES2025 / Node.js 23.6 project re-enables, and `getProjectConfigs()` — `camelcase`, `import-x/no-nodejs-modules` off for the whole project, and `no-console` / `unicorn/no-process-exit` off for `src/cli.ts`.
 - **`lib` and `target` are `ES2025`** for the iterator helpers (`Iterator#toArray`), which Node.js 22+ ships.

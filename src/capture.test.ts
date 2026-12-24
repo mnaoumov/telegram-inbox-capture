@@ -1,3 +1,4 @@
+import { resolve } from 'node:path';
 import {
   describe,
   expect,
@@ -10,6 +11,7 @@ import type {
   RemoteFile,
   TelegramUpdate
 } from './capture.ts';
+import type { CaptureRoute } from './routes.ts';
 
 import {
   buildAppend,
@@ -18,7 +20,6 @@ import {
   describeGap,
   entitiesToMarkdown,
   fileLink,
-  formatDate,
   isAllowedSender,
   makeRandomId,
   MAX_DOWNLOAD_BYTES,
@@ -32,10 +33,31 @@ const OWNER = 4242;
 const NOW = new Date(2026, 10, 22, 12, 0, 0);
 const SECONDS = 1000;
 const FORMAT: NoteFormat = { ...DEFAULT_NOTE_FORMAT, filesLinkPrefix: './files/' };
+const DIARY_ROUTE: CaptureRoute = {
+  dateFormat: 'HH:mm',
+  embedImages: true,
+  filesDirectory: 'files/{{date:YYYY-MM-DD}}',
+  heading: '## Raw',
+  note: '/vault/Diary/{{date:YYYY}}/{{date:YYYY-MM-DD}}.md',
+  noteTemplateFile: '/vault/template.md',
+  prefixes: ['дн', 'd'],
+  sectionTemplate: '**{{date}}**\n\n{{text}}\n\n{{files}}\n'
+};
+const DIARY_FILES = resolve('/vault/Diary/2026/files/2026-11-22');
+const DIARY_NOTE = '/vault/Diary/2026/2026-11-22.md';
+const DIARY_START = '# 2026-11-22\n\n## Raw\n\n**11:59**\n\n';
 
 interface Fake {
   readonly context: CaptureContext;
   readonly files: Map<string, Uint8Array>;
+  /**
+   * The routes' files, by absolute path.
+   */
+  readonly routeFiles: Map<string, Uint8Array>;
+  /**
+   * The routes' notes, by path.
+   */
+  readonly routeNotes: Map<string, string>;
   readonly store: NoteStore;
 }
 
@@ -44,6 +66,10 @@ interface FakeOptions {
    * The file id whose download fails.
    */
   readonly failOn?: string;
+  /**
+   * The note template, or `null` when it cannot be read.
+   */
+  readonly template?: null | string;
 }
 
 class NoteStore {
@@ -95,12 +121,6 @@ describe('entitiesToMarkdown', () => {
 });
 
 describe('the section shape', () => {
-  it('formats a date with the tokens and keeps other text', () => {
-    const date = new Date(2026, 10, 2, 14, 56, 20);
-    expect(formatDate(date, 'YYYY-MM-DD HH-mm-ss')).toBe('2026-11-02 14-56-20');
-    expect(formatDate(date, 'DD.MM.YYYY at HH:mm')).toBe('02.11.2026 at 14:56');
-  });
-
   it('renders the default template', () => {
     const date = new Date(2026, 10, 2, 14, 56, 20);
     expect(renderSection(date, 'text', [], FORMAT)).toBe('## 2026-11-02 14-56-20\n\ntext\n\n\n');
@@ -296,9 +316,73 @@ describe('processUpdate', () => {
   });
 });
 
+describe('processUpdate with a route', () => {
+  it.each(['дн Привет', 'Дн Привет', 'd Привет', 'D\nПривет'])('sends %j to the day note with the prefix stripped', async (text) => {
+    const fake = makeFake();
+    const outcome = await processUpdate(update({ text }), fake.context);
+    expect(fake.routeNotes.get(DIARY_NOTE)).toBe(`${DIARY_START}Привет\n`);
+    expect(fake.store.note).toBeNull();
+    expect(outcome.summary).toBe('update 100, message 5: written to 2026-11-22.md');
+    expect(outcome.deleteTarget).toEqual({ chatId: OWNER, messageId: 5 });
+  });
+
+  it.each(['днём был дождь', 'do it', 'дн', 'D'])('leaves %j to the inbox', async (text) => {
+    const fake = makeFake();
+    await processUpdate(update({ text }), fake.context);
+    expect(fake.routeNotes.size).toBe(0);
+    expect(fake.store.note).toContain(`\n\n${text}\n`);
+  });
+
+  it('adds later messages under the same heading and leaves what is there alone', async () => {
+    const fake = makeFake();
+    fake.routeNotes.set(DIARY_NOTE, '# Mine\n\nwritten by hand');
+    await processUpdate(update({ text: 'd one' }), fake.context);
+    await processUpdate(update({ text: 'd two' }), fake.context);
+    expect(fake.routeNotes.get(DIARY_NOTE)).toBe('# Mine\n\nwritten by hand\n\n## Raw\n\n**11:59**\n\none\n\n**11:59**\n\ntwo\n');
+  });
+
+  it('shifts the formatting past the prefix', async () => {
+    const fake = makeFake();
+    const entities = [{ length: 1, offset: 0, type: 'italic' }, { length: 6, offset: 0, type: 'bold' }];
+    await processUpdate(update({ entities, text: 'd bold rest' }), fake.context);
+    expect(fake.routeNotes.get(DIARY_NOTE)).toBe(`${DIARY_START}**bold** rest\n`);
+  });
+
+  it('embeds a photo from the day\'s files folder, and links any other file', async () => {
+    const fake = makeFake();
+    await processUpdate(update({ caption: 'дн вид', photo: [{ file_id: 'p' }] }), fake.context);
+    expect(fake.routeFiles.keys().toArray()).toEqual([resolve(DIARY_FILES, 'id0.jpg')]);
+    expect(fake.routeNotes.get(DIARY_NOTE)).toBe(`${DIARY_START}вид\n\n![photo.jpg](<./files/2026-11-22/id0.jpg>)\n`);
+    await processUpdate(update({ caption: 'd', document: { file_id: 'doc', file_name: 'a.pdf' } }), fake.context);
+    expect(fake.routeNotes.get(DIARY_NOTE)).toMatch(/\n\n\*\*11:59\*\*\n\n\[a\.pdf\]\(<\.\/files\/2026-11-22\/id1\.pdf>\)\n$/u);
+    expect(fake.files.size).toBe(0);
+  });
+
+  it('sends the rest of an album after the photo that carries the prefix', async () => {
+    const fake = makeFake();
+    await processUpdate(update({ caption: 'дн', media_group_id: 'g', photo: [{ file_id: 'a' }] }), fake.context);
+    await processUpdate(update({ media_group_id: 'g', photo: [{ file_id: 'b' }] }), fake.context);
+    await processUpdate(update({ media_group_id: 'other', photo: [{ file_id: 'c' }] }), fake.context);
+    expect(fake.routeFiles.size).toBe(2);
+    expect(fake.files.size).toBe(1);
+  });
+
+  it('makes the note from the template, or with a plain title when it cannot be read or none is set', async () => {
+    const fake = makeFake({ template: '---\ntitle: <% tp.file.title %>\n---\n<% tp.file.cursor() %>\n## Prompt' });
+    await processUpdate(update({ text: 'd x' }), fake.context);
+    expect(fake.routeNotes.get(DIARY_NOTE)).toBe('---\ntitle: 2026-11-22\n---\n\n## Raw\n\n**11:59**\n\nx\n');
+    const plain = makeFake({ template: 'unused' });
+    const routing = { ...plain.context.routing, routes: [{ ...DIARY_ROUTE, noteTemplateFile: null }] };
+    await processUpdate(update({ text: 'd x' }), { ...plain.context, routing });
+    expect(plain.routeNotes.get(DIARY_NOTE)).toBe(`${DIARY_START}x\n`);
+  });
+});
+
 function makeFake(options: FakeOptions = {}): Fake {
   let counter = 0;
   const files = new Map<string, Uint8Array>();
+  const routeFiles = new Map<string, Uint8Array>();
+  const routeNotes = new Map<string, string>();
   const fake: Fake = {
     context: {
       allowedUserIds: new Set([OWNER]),
@@ -323,9 +407,29 @@ function makeFake(options: FakeOptions = {}): Fake {
       },
       format: FORMAT,
       now: () => NOW,
-      randomId: () => `id${String(counter++)}`
+      randomId: () => `id${String(counter++)}`,
+      routing: {
+        albums: new Map(),
+        openFileSystem: (notePath, filesDirectory) => ({
+          appendNote: (text): void => {
+            routeNotes.set(notePath, (routeNotes.get(notePath) ?? '') + text);
+          },
+          fileExists: (name) => routeFiles.has(resolve(filesDirectory, name)),
+          readNote: () => routeNotes.get(notePath) ?? null,
+          removeFile: (name): void => {
+            routeFiles.delete(resolve(filesDirectory, name));
+          },
+          writeFile: (name, bytes): void => {
+            routeFiles.set(resolve(filesDirectory, name), bytes);
+          }
+        }),
+        readTemplate: () => options.template ?? null,
+        routes: [DIARY_ROUTE]
+      }
     },
     files,
+    routeFiles,
+    routeNotes,
     store: new NoteStore()
   };
   return fake;

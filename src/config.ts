@@ -14,6 +14,7 @@ import {
 } from 'node:path';
 
 import type { NoteFormat } from './capture.ts';
+import type { CaptureRoute } from './routes.ts';
 
 import { DEFAULT_NOTE_FORMAT } from './capture.ts';
 
@@ -43,6 +44,16 @@ export const DEFAULT_FILES_DIRECTORY = 'telegram-files';
 export const DEFAULT_BOT_TOKEN_FILE = 'bot-token';
 
 /**
+ * The date format of a route's section used when the route sets none.
+ */
+export const DEFAULT_ROUTE_DATE_FORMAT = 'HH:mm';
+
+/**
+ * A route's section used when the route sets none.
+ */
+export const DEFAULT_ROUTE_SECTION_TEMPLATE = '**{{date}}**\n\n{{text}}\n\n{{files}}\n';
+
+/**
  * Everything the service reads from the configuration, resolved to absolute paths.
  */
 export interface CaptureConfig {
@@ -52,6 +63,7 @@ export interface CaptureConfig {
   readonly filesDirectory: string;
   readonly format: NoteFormat;
   readonly notePath: string;
+  readonly routes: readonly CaptureRoute[];
   readonly stateDirectory: string;
 }
 
@@ -91,9 +103,21 @@ const KNOWN_KEYS = new Set([
   'inboxDirectory',
   'noteHeader',
   'noteName',
+  'routes',
   'sectionDelimiter',
   'sectionTemplate',
   'stateDirectory'
+]);
+
+const KNOWN_ROUTE_KEYS = new Set([
+  'dateFormat',
+  'embedImages',
+  'filesDirectory',
+  'heading',
+  'note',
+  'noteTemplateFile',
+  'prefixes',
+  'sectionTemplate'
 ]);
 
 /**
@@ -154,20 +178,13 @@ export function parseConfig(raw: unknown, configPath: string, environment: Confi
   if (inboxDirectory === null) {
     throw new ConfigError('inboxDirectory is required: the folder the inbox note is written to');
   }
-  const filesDirectory = readString(record, 'filesDirectory') ?? DEFAULT_FILES_DIRECTORY;
-  if (isAbsolute(filesDirectory) || filesDirectory.startsWith('~')) {
-    throw new ConfigError('filesDirectory must be relative to the note\'s folder, so the links in the note stay relative');
-  }
+  const filesDirectory = readFilesDirectory(record);
   const noteName = readString(record, 'noteName') ?? DEFAULT_NOTE_NAME;
   if (/[/\\]/u.test(noteName)) {
     throw new ConfigError('noteName must be a file name, not a path; set inboxDirectory for the folder');
   }
   const inboxPath = resolvePath(inboxDirectory, configDirectory, environment.homeDirectory);
-  const sectionTemplate = readString(record, 'sectionTemplate') ?? DEFAULT_NOTE_FORMAT.sectionTemplate;
-  if (!sectionTemplate.includes('{{text}}') || !sectionTemplate.includes('{{files}}')) {
-    throw new ConfigError('sectionTemplate must contain {{text}} and {{files}}');
-  }
-  const linkFolder = filesDirectory.replaceAll('\\', '/').replace(/^\.\//u, '').replace(/\/+$/u, '');
+  const sectionTemplate = readSectionTemplate(record, DEFAULT_NOTE_FORMAT.sectionTemplate);
 
   return {
     allowedUserIds: readUserIds(record),
@@ -176,12 +193,13 @@ export function parseConfig(raw: unknown, configPath: string, environment: Confi
     filesDirectory: resolve(inboxPath, filesDirectory),
     format: {
       dateFormat: readString(record, 'dateFormat') ?? DEFAULT_NOTE_FORMAT.dateFormat,
-      filesLinkPrefix: `./${linkFolder}/`,
+      filesLinkPrefix: `./${toLinkFolder(filesDirectory)}/`,
       noteHeader: readString(record, 'noteHeader', true) ?? DEFAULT_NOTE_FORMAT.noteHeader,
       sectionDelimiter: readString(record, 'sectionDelimiter', true) ?? DEFAULT_NOTE_FORMAT.sectionDelimiter,
       sectionTemplate
     },
     notePath: join(inboxPath, noteName),
+    routes: readRoutes(record, configDirectory, environment.homeDirectory),
     stateDirectory: resolvePath(readString(record, 'stateDirectory') ?? defaultStateDirectory(environment), configDirectory, environment.homeDirectory)
   };
 }
@@ -204,6 +222,83 @@ export function resolvePath(value: string, configDirectory: string, homeDirector
 
 function nonEmpty(value: string | undefined): null | string {
   return value === undefined || value === '' ? null : value;
+}
+
+function readFilesDirectory(record: Readonly<Record<string, unknown>>): string {
+  const filesDirectory = readString(record, 'filesDirectory') ?? DEFAULT_FILES_DIRECTORY;
+  if (isAbsolute(filesDirectory) || filesDirectory.startsWith('~')) {
+    throw new ConfigError('filesDirectory must be relative to the note\'s folder, so the links in the note stay relative');
+  }
+  return filesDirectory;
+}
+
+function readPrefixes(record: Readonly<Record<string, unknown>>): readonly string[] {
+  const value = record['prefixes'];
+  if (!Array.isArray(value) || value.length === 0) {
+    throw new ConfigError('prefixes is required: a list of the words that send a message to this route');
+  }
+  return value.map((entry: unknown) => {
+    if (typeof entry !== 'string' || !/^\S+$/u.test(entry)) {
+      throw new ConfigError(`prefixes holds ${String(JSON.stringify(entry))}, which is not one word`);
+    }
+    return entry;
+  });
+}
+
+function readRoute(value: unknown, configDirectory: string, homeDirectory: string): CaptureRoute {
+  if (typeof value !== 'object' || value === null || Array.isArray(value)) {
+    throw new ConfigError('a route must be a JSON object');
+  }
+  const record = value as Readonly<Record<string, unknown>>;
+  const unknownKeys = Object.keys(record).filter((key) => !KNOWN_ROUTE_KEYS.has(key));
+  if (unknownKeys.length > 0) {
+    throw new ConfigError(`unknown setting(s): ${unknownKeys.join(', ')}`);
+  }
+  const note = readString(record, 'note');
+  if (note === null) {
+    throw new ConfigError('note is required: the path of the note this route writes to');
+  }
+  const heading = readString(record, 'heading');
+  if (heading !== null && !/^#{1,6} \S(?:.*\S)?$/u.test(heading)) {
+    throw new ConfigError('heading must be one Markdown heading line, for example "## Log"');
+  }
+  const embedImages = record['embedImages'] ?? false;
+  if (typeof embedImages !== 'boolean') {
+    throw new ConfigError('embedImages must be true or false');
+  }
+  const noteTemplateFile = readString(record, 'noteTemplateFile');
+  return {
+    dateFormat: readString(record, 'dateFormat') ?? DEFAULT_ROUTE_DATE_FORMAT,
+    embedImages,
+    filesDirectory: toLinkFolder(readFilesDirectory(record)),
+    heading,
+    note: resolvePath(note, configDirectory, homeDirectory),
+    noteTemplateFile: noteTemplateFile === null ? null : resolvePath(noteTemplateFile, configDirectory, homeDirectory),
+    prefixes: readPrefixes(record),
+    sectionTemplate: readSectionTemplate(record, DEFAULT_ROUTE_SECTION_TEMPLATE)
+  };
+}
+
+function readRoutes(record: Readonly<Record<string, unknown>>, configDirectory: string, homeDirectory: string): readonly CaptureRoute[] {
+  const value = record['routes'] ?? [];
+  if (!Array.isArray(value)) {
+    throw new ConfigError('routes must be a list');
+  }
+  return value.map((entry: unknown, index) => {
+    try {
+      return readRoute(entry, configDirectory, homeDirectory);
+    } catch (error) {
+      throw error instanceof ConfigError ? new ConfigError(`routes[${String(index)}]: ${error.message}`) : error;
+    }
+  });
+}
+
+function readSectionTemplate(record: Readonly<Record<string, unknown>>, fallback: string): string {
+  const sectionTemplate = readString(record, 'sectionTemplate') ?? fallback;
+  if (!sectionTemplate.includes('{{text}}') || !sectionTemplate.includes('{{files}}')) {
+    throw new ConfigError('sectionTemplate must contain {{text}} and {{files}}');
+  }
+  return sectionTemplate;
 }
 
 function readString(record: Readonly<Record<string, unknown>>, key: string, canBeEmpty = false): null | string {
@@ -230,4 +325,8 @@ function readUserIds(record: Readonly<Record<string, unknown>>): ReadonlySet<num
     ids.add(entry);
   }
   return ids;
+}
+
+function toLinkFolder(filesDirectory: string): string {
+  return filesDirectory.replaceAll('\\', '/').replace(/^\.\//u, '').replace(/\/+$/u, '');
 }
