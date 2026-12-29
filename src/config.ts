@@ -237,7 +237,7 @@ function readPrefixes(record: Readonly<Record<string, unknown>>): readonly strin
   if (!Array.isArray(value) || value.length === 0) {
     throw new ConfigError('prefixes is required: a list of the words that send a message to this route');
   }
-  return value.map((entry: unknown) => {
+  return value.map((entry) => {
     if (typeof entry !== 'string' || !/^\S+$/u.test(entry)) {
       throw new ConfigError(`prefixes holds ${String(JSON.stringify(entry))}, which is not one word`);
     }
@@ -284,7 +284,7 @@ function readRoutes(record: Readonly<Record<string, unknown>>, configDirectory: 
   if (!Array.isArray(value)) {
     throw new ConfigError('routes must be a list');
   }
-  return value.map((entry: unknown, index) => {
+  return value.map((entry, index) => {
     try {
       return readRoute(entry, configDirectory, homeDirectory);
     } catch (error) {
