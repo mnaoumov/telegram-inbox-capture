@@ -168,7 +168,7 @@ Only one program may poll a bot at a time. If the log says `HTTP 409`, another c
 
 ## Run it in the background
 
-Run the service at logon and restart it when it stops. Starting a second copy is harmless, since it exits at once while the first holds the lock, so a scheduler that starts it every few minutes works as a watchdog.
+Run the service at logon and restart it when it stops. Starting a second copy is harmless, since it exits while the first holds the lock, so a scheduler that starts it every few minutes works as a watchdog.
 
 ### Windows
 

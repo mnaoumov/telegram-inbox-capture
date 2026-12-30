@@ -11,8 +11,8 @@
  *    service refuses to start without it. The token is never printed: every log line goes through `redact`.
  * 2. Only the user ids on the allow-list may write, in a private chat with the bot. Everything else is skipped, left in
  *    the chat, and logged.
- * 3. One instance at a time: a lock file in the state folder, taken over only from a dead pid. The offset lives in
- *    `state.json` there, beside `capture.log`.
+ * 3. One instance at a time: a lock file in the state folder, taken over only from an owner that is gone
+ *    (`src/lock.ts`). The offset lives in `state.json` there, beside `capture.log`.
  * 4. Per update: files first, then the section in one append, then the saved offset, then the delete. A crash between
  *    the append and the saved offset writes the section twice on the next start; nothing is ever lost that way.
  * 5. With a `transcription` command configured, each saved voice message then waits in `transcriptions.json`, and its
@@ -49,7 +49,6 @@ import {
 import {
   env,
   exit,
-  kill,
   pid,
   platform
 } from 'node:process';
@@ -82,6 +81,10 @@ import {
   defaultConfigPath,
   parseConfig
 } from './config.ts';
+import {
+  hasTakenLock,
+  releaseLock
+} from './lock.ts';
 import { redact } from './redact.ts';
 import {
   parsePendingVoices,
@@ -102,7 +105,6 @@ const MILLISECONDS_PER_SECOND = 1000;
 const MILLISECONDS_PER_MINUTE = 60_000;
 const MAX_TRANSCRIPT_BYTES = 10_485_760;
 const JSON_INDENT = 2;
-const LOCK_ATTEMPTS = 2;
 const BACKOFF_GROWTH = 2;
 const HTTP_UNAUTHORIZED = 401;
 const HTTP_NOT_FOUND = 404;
@@ -166,11 +168,13 @@ const lockPath = join(config.stateDirectory, 'capture.lock');
 mkdirSync(config.stateDirectory, { recursive: true });
 token = readSetting(config.botTokenFile, 'bot token');
 
-if (!hasTakenLock()) {
+if (!hasTakenLock(lockPath)) {
   console.log(`${APP_NAME}: another instance holds the lock; nothing to do.`);
   exit(0);
 }
-process.on('exit', releaseLock);
+process.on('exit', () => {
+  releaseLock(lockPath);
+});
 for (const signal of ['SIGINT', 'SIGTERM', 'SIGBREAK'] as const) {
   process.on(signal, () => {
     exit(0);
@@ -372,34 +376,6 @@ async function hasCapturedAll(updates: readonly TelegramUpdate[]): Promise<boole
   return true;
 }
 
-function hasTakenLock(): boolean {
-  for (let attempt = 0; attempt < LOCK_ATTEMPTS; attempt++) {
-    try {
-      const descriptor = openSync(lockPath, 'wx');
-      writeSync(descriptor, String(pid));
-      closeSync(descriptor);
-      return true;
-    } catch {
-      const holder = Number(readFileSafely(lockPath).trim());
-      if (Number.isSafeInteger(holder) && holder > 0 && isAlive(holder)) {
-        return false;
-      }
-      rmSync(lockPath, { force: true });
-    }
-  }
-  return false;
-}
-
-function isAlive(processId: number): boolean {
-  try {
-    kill(processId, 0);
-    return true;
-  } catch (error) {
-    // EPERM means the process exists but belongs to someone else.
-    return error instanceof Error && 'code' in error && error.code === 'EPERM';
-  }
-}
-
 function isRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === 'object' && value !== null && !Array.isArray(value);
 }
@@ -535,12 +511,6 @@ function readState(): SavedState {
     // No state yet, or a torn file: start from what Telegram still holds.
   }
   return { offset: null };
-}
-
-function releaseLock(): void {
-  if (readFileSafely(lockPath).trim() === String(pid)) {
-    rmSync(lockPath, { force: true });
-  }
 }
 
 function saveState(next: SavedState): void {
