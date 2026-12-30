@@ -65,6 +65,10 @@ export interface CaptureConfig {
   readonly notePath: string;
   readonly routes: readonly CaptureRoute[];
   readonly stateDirectory: string;
+  /**
+   * How voice messages are transcribed, or `null` when they are not.
+   */
+  readonly transcription: null | TranscriptionConfig;
 }
 
 /**
@@ -74,6 +78,17 @@ export interface ConfigEnvironment {
   readonly env: Readonly<Record<string, string | undefined>>;
   readonly homeDirectory: string;
   readonly platform: string;
+}
+
+/**
+ * The command that transcribes a voice message.
+ */
+export interface TranscriptionConfig {
+  /**
+   * The program and its arguments. The audio file's path is added as the last argument.
+   */
+  readonly command: readonly [string, ...string[]];
+  readonly timeoutMinutes: number;
 }
 
 /**
@@ -91,6 +106,11 @@ export class ConfigError extends Error {
   }
 }
 
+/**
+ * How long the transcription command may run when the configuration sets nothing.
+ */
+export const DEFAULT_TRANSCRIPTION_TIMEOUT_MINUTES = 30;
+
 const HOME_PREFIX_LENGTH = '~/'.length;
 
 const KNOWN_KEYS = new Set([
@@ -106,8 +126,11 @@ const KNOWN_KEYS = new Set([
   'routes',
   'sectionDelimiter',
   'sectionTemplate',
-  'stateDirectory'
+  'stateDirectory',
+  'transcription'
 ]);
+
+const KNOWN_TRANSCRIPTION_KEYS = new Set(['command', 'timeoutMinutes']);
 
 const KNOWN_ROUTE_KEYS = new Set([
   'dateFormat',
@@ -117,7 +140,8 @@ const KNOWN_ROUTE_KEYS = new Set([
   'note',
   'noteTemplateFile',
   'prefixes',
-  'sectionTemplate'
+  'sectionTemplate',
+  'voiceWindowMinutes'
 ]);
 
 /**
@@ -200,7 +224,8 @@ export function parseConfig(raw: unknown, configPath: string, environment: Confi
     },
     notePath: join(inboxPath, noteName),
     routes: readRoutes(record, configDirectory, environment.homeDirectory),
-    stateDirectory: resolvePath(readString(record, 'stateDirectory') ?? defaultStateDirectory(environment), configDirectory, environment.homeDirectory)
+    stateDirectory: resolvePath(readString(record, 'stateDirectory') ?? defaultStateDirectory(environment), configDirectory, environment.homeDirectory),
+    transcription: readTranscription(record, environment.homeDirectory)
   };
 }
 
@@ -230,6 +255,17 @@ function readFilesDirectory(record: Readonly<Record<string, unknown>>): string {
     throw new ConfigError('filesDirectory must be relative to the note\'s folder, so the links in the note stay relative');
   }
   return filesDirectory;
+}
+
+function readMinutes(record: Readonly<Record<string, unknown>>, key: string): null | number {
+  const value = record[key];
+  if (value === undefined) {
+    return null;
+  }
+  if (typeof value !== 'number' || value <= 0) {
+    throw new ConfigError(`${key} must be a number of minutes above 0`);
+  }
+  return value;
 }
 
 function readPrefixes(record: Readonly<Record<string, unknown>>): readonly string[] {
@@ -275,7 +311,8 @@ function readRoute(value: unknown, configDirectory: string, homeDirectory: strin
     note: resolvePath(note, configDirectory, homeDirectory),
     noteTemplateFile: noteTemplateFile === null ? null : resolvePath(noteTemplateFile, configDirectory, homeDirectory),
     prefixes: readPrefixes(record),
-    sectionTemplate: readSectionTemplate(record, DEFAULT_ROUTE_SECTION_TEMPLATE)
+    sectionTemplate: readSectionTemplate(record, DEFAULT_ROUTE_SECTION_TEMPLATE),
+    voiceWindowMinutes: readMinutes(record, 'voiceWindowMinutes') ?? 0
   };
 }
 
@@ -310,6 +347,34 @@ function readString(record: Readonly<Record<string, unknown>>, key: string, canB
     throw new ConfigError(`${key} must be a ${canBeEmpty ? '' : 'non-empty '}string`);
   }
   return value;
+}
+
+function readTranscription(record: Readonly<Record<string, unknown>>, homeDirectory: string): null | TranscriptionConfig {
+  const value = record['transcription'];
+  if (value === undefined) {
+    return null;
+  }
+  if (typeof value !== 'object' || value === null || Array.isArray(value)) {
+    throw new ConfigError('transcription must be a JSON object');
+  }
+  const settings = value as Readonly<Record<string, unknown>>;
+  const unknownKeys = Object.keys(settings).filter((key) => !KNOWN_TRANSCRIPTION_KEYS.has(key));
+  if (unknownKeys.length > 0) {
+    throw new ConfigError(`transcription: unknown setting(s): ${unknownKeys.join(', ')}`);
+  }
+  const command: unknown = settings['command'];
+  const parts: unknown[] = Array.isArray(command) ? command : [];
+  // Only a home path is resolved: the first part may be a program on PATH, and the others may be anything.
+  const [program, ...rest] = parts.map((part) => {
+    if (typeof part !== 'string' || part === '') {
+      throw new ConfigError('transcription: command must hold only non-empty strings');
+    }
+    return part.startsWith('~/') ? join(homeDirectory, part.slice(HOME_PREFIX_LENGTH)) : part;
+  });
+  if (program === undefined) {
+    throw new ConfigError('transcription: command is required: a list of the program and its arguments');
+  }
+  return { command: [program, ...rest], timeoutMinutes: readMinutes(settings, 'timeoutMinutes') ?? DEFAULT_TRANSCRIPTION_TIMEOUT_MINUTES };
 }
 
 function readUserIds(record: Readonly<Record<string, unknown>>): ReadonlySet<number> {

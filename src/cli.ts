@@ -15,17 +15,21 @@
  *    `state.json` there, beside `capture.log`.
  * 4. Per update: files first, then the section in one append, then the saved offset, then the delete. A crash between
  *    the append and the saved offset writes the section twice on the next start; nothing is ever lost that way.
+ * 5. With a `transcription` command configured, each saved voice message then waits in `transcriptions.json`, and its
+ *    text is written above its link while the polling goes on. `--once` waits for it before it exits.
  *
  * Exit 0 after `--once`, or when another instance holds the lock; 1 on a failure `--once` could not get past; 2 on a
  * configuration error (no configuration, no token, a token Telegram refuses).
  */
 
+import { execFile } from 'node:child_process';
 import { randomBytes } from 'node:crypto';
 import {
   appendFileSync,
   closeSync,
   existsSync,
   fsyncSync,
+  ftruncateSync,
   mkdirSync,
   openSync,
   readFileSync,
@@ -59,7 +63,11 @@ import type {
   RemoteFile,
   TelegramUpdate
 } from './capture.ts';
-import type { CaptureConfig } from './config.ts';
+import type {
+  CaptureConfig,
+  TranscriptionConfig
+} from './config.ts';
+import type { PendingVoice } from './transcription.ts';
 
 import {
   describeGap,
@@ -74,6 +82,10 @@ import {
   parseConfig
 } from './config.ts';
 import { redact } from './redact.ts';
+import {
+  parsePendingVoices,
+  TranscriptionQueue
+} from './transcription.ts';
 
 const FAILURE_EXIT_CODE = 1;
 const CONFIG_EXIT_CODE = 2;
@@ -86,6 +98,8 @@ const FIRST_BACKOFF_MILLISECONDS = 2000;
 const REPEAT_LOG_MILLISECONDS = 1_800_000;
 const LOG_ROTATE_BYTES = 1_048_576;
 const MILLISECONDS_PER_SECOND = 1000;
+const MILLISECONDS_PER_MINUTE = 60_000;
+const MAX_TRANSCRIPT_BYTES = 10_485_760;
 const JSON_INDENT = 2;
 const LOCK_ATTEMPTS = 2;
 const BACKOFF_GROWTH = 2;
@@ -144,6 +158,7 @@ let token = '';
 
 const config = loadConfig(values.config);
 const statePath = join(config.stateDirectory, 'state.json');
+const transcriptionsPath = join(config.stateDirectory, 'transcriptions.json');
 const logPath = join(config.stateDirectory, 'capture.log');
 const lockPath = join(config.stateDirectory, 'capture.lock');
 
@@ -203,14 +218,19 @@ const routing: CaptureRouting = {
       return null;
     }
   },
-  routes: config.routes
+  routes: config.routes,
+  voiceWindows: new Map()
 };
+const transcriptions = config.transcription === null ? null : openTranscriptions(config.transcription);
 
 const loop = new LoopState();
 loop.offset = readState().offset;
 log(`start${isOnce ? ' (--once)' : ''}, pid ${String(pid)}, offset ${loop.offset === null ? 'none' : String(loop.offset)}`);
 
 for (;;) {
+  if (!isOnce) {
+    startTranscriptions();
+  }
   let updates: TelegramUpdate[];
   try {
     const timeout = isOnce ? 0 : POLL_TIMEOUT_SECONDS;
@@ -236,9 +256,12 @@ for (;;) {
     loop.lastError = '';
     loop.backoff = FIRST_BACKOFF_MILLISECONDS;
   }
-  if (isOnce) {
-    exit(isFailed ? FAILURE_EXIT_CODE : 0);
+  if (!isOnce) {
+    continue;
   }
+
+  await transcriptions?.drain();
+  exit(isFailed ? FAILURE_EXIT_CODE : 0);
 }
 
 async function callApi(method: string, parameters: Record<string, unknown>, timeoutMilliseconds: number): Promise<unknown> {
@@ -333,6 +356,7 @@ async function hasCapturedAll(updates: readonly TelegramUpdate[]): Promise<boole
         randomId: () => makeRandomId(randomBytes),
         routing
       });
+      transcriptions?.add(outcome.voices);
       loop.offset = update.updateId + 1;
       saveState({ offset: loop.offset });
       log(outcome.summary);
@@ -426,6 +450,8 @@ function openFileSystem(notePath: string, filesDirectory: string): CaptureFileSy
       }
     },
     fileExists: (name) => existsSync(join(filesDirectory, name)),
+    filesDirectory,
+    notePath,
     readNote: () => (existsSync(notePath) ? readFileSync(notePath, 'utf-8') : null),
     removeFile: (name): void => {
       rmSync(join(filesDirectory, name), { force: true });
@@ -440,11 +466,45 @@ function openFileSystem(notePath: string, filesDirectory: string): CaptureFileSy
   };
 }
 
+function openTranscriptions(settings: TranscriptionConfig): TranscriptionQueue {
+  return new TranscriptionQueue(readPendingVoices(), {
+    fileExists: existsSync,
+    log,
+    now: () => new Date(),
+    readNote: (path) => (existsSync(path) ? readFileSync(path, 'utf-8') : null),
+    save: (pending): void => {
+      writeJson(transcriptionsPath, pending);
+    },
+    transcribe: (audioPath) => transcribe(settings, audioPath),
+    writeNote: (path, text): void => {
+      // In place, never a rename over the note, so a hard link or an editor holding it keeps the same file.
+      const bytes = Buffer.from(text, 'utf-8');
+      const descriptor = openSync(path, 'r+');
+      try {
+        writeSync(descriptor, bytes, 0, bytes.length, 0);
+        ftruncateSync(descriptor, bytes.length);
+        fsyncSync(descriptor);
+      } finally {
+        closeSync(descriptor);
+      }
+    }
+  });
+}
+
 function readFileSafely(path: string): string {
   try {
     return readFileSync(path, 'utf-8');
   } catch {
     return '';
+  }
+}
+
+function readPendingVoices(): PendingVoice[] {
+  try {
+    return parsePendingVoices(JSON.parse(readFileSync(transcriptionsPath, 'utf-8')));
+  } catch {
+    // Nothing is waiting, or a torn file: the audio is in the notes either way.
+    return [];
   }
 }
 
@@ -475,7 +535,37 @@ function releaseLock(): void {
 }
 
 function saveState(next: SavedState): void {
-  const temporary = `${statePath}.${String(pid)}.tmp`;
-  writeFileSync(temporary, `${JSON.stringify(next, null, JSON_INDENT)}\n`, 'utf-8');
-  renameSync(temporary, statePath);
+  writeJson(statePath, next);
+}
+
+function startTranscriptions(): void {
+  transcriptions?.drain().catch((error) => {
+    log(`transcription: ${describe(error)}`);
+  });
+}
+
+async function transcribe(settings: TranscriptionConfig, audioPath: string): Promise<string> {
+  const [program, ...rest] = settings.command;
+  const options = {
+    encoding: 'utf-8',
+    maxBuffer: MAX_TRANSCRIPT_BYTES,
+    timeout: settings.timeoutMinutes * MILLISECONDS_PER_MINUTE,
+    windowsHide: true
+  } as const;
+  return new Promise((resolvePromise, reject) => {
+    execFile(program, [...rest, audioPath], options, (error, stdout) => {
+      if (error === null) {
+        resolvePromise(stdout);
+        return;
+      }
+      // Never the error itself: its message quotes the command's output, which may hold what was said.
+      reject(new Error(error.killed === true ? 'the command ran out of time' : `the command failed (${String(error.code ?? 'unknown')})`));
+    });
+  });
+}
+
+function writeJson(path: string, value: readonly PendingVoice[] | SavedState): void {
+  const temporary = `${path}.${String(pid)}.tmp`;
+  writeFileSync(temporary, `${JSON.stringify(value, null, JSON_INDENT)}\n`, 'utf-8');
+  renameSync(temporary, path);
 }

@@ -42,6 +42,10 @@ export interface CaptureRoute {
   readonly noteTemplateFile: null | string;
   readonly prefixes: readonly string[];
   readonly sectionTemplate: string;
+  /**
+   * How many minutes a prefix sent alone sends voice messages to this route, or `0` for never.
+   */
+  readonly voiceWindowMinutes: number;
 }
 
 const CODE_FENCE = /^ {0,3}(?:`{3}|~{3})/u;

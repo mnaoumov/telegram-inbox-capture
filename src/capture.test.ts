@@ -1,4 +1,7 @@
-import { resolve } from 'node:path';
+import {
+  join,
+  resolve
+} from 'node:path';
 import {
   describe,
   expect,
@@ -41,7 +44,8 @@ const DIARY_ROUTE: CaptureRoute = {
   note: '/vault/Diary/{{date:YYYY}}/{{date:YYYY-MM-DD}}.md',
   noteTemplateFile: '/vault/template.md',
   prefixes: ['дн', 'd'],
-  sectionTemplate: '**{{date}}**\n\n{{text}}\n\n{{files}}\n'
+  sectionTemplate: '**{{date}}**\n\n{{text}}\n\n{{files}}\n',
+  voiceWindowMinutes: 0
 };
 const DIARY_FILES = resolve('/vault/Diary/2026/files/2026-11-22');
 const DIARY_NOTE = '/vault/Diary/2026/2026-11-22.md';
@@ -257,7 +261,7 @@ describe('processUpdate', () => {
   it('skips an update with no message', async () => {
     const fake = makeFake();
     const outcome = await processUpdate({ message: null, updateId: 3 }, fake.context);
-    expect(outcome).toEqual({ deleteTarget: null, summary: 'update 3: no message, skipped', written: false });
+    expect(outcome).toEqual({ deleteTarget: null, summary: 'update 3: no message, skipped', voices: [], written: false });
   });
 
   it('ignores a stranger and never touches the note', async () => {
@@ -378,6 +382,52 @@ describe('processUpdate with a route', () => {
   });
 });
 
+describe('processUpdate with a voice message', () => {
+  const PREFIX_DATE = NOW.getTime() / SECONDS - 3600;
+
+  function makeVoiceFake(): Fake {
+    const fake = makeFake();
+    return { ...fake, context: { ...fake.context, routing: { ...fake.context.routing, routes: [{ ...DIARY_ROUTE, voiceWindowMinutes: 10 }] } } };
+  }
+
+  it('says where the audio and its note are, for a voice message only', async () => {
+    const fake = makeFake();
+    const outcome = await processUpdate(update({ voice: { file_id: 'v' } }), fake.context);
+    expect(outcome.voices).toEqual([{ audioPath: join('/vault/Inbox/files', 'id0.ogg'), notePath: '/vault/Inbox/Telegram.md' }]);
+    const song = await processUpdate(update({ audio: { file_id: 'a', file_name: 'song.mp3' } }), fake.context);
+    expect(song.voices).toEqual([]);
+  });
+
+  it('sends the voice messages after a prefix sent alone to its route, until the window ends', async () => {
+    const fake = makeVoiceFake();
+    const opened = await processUpdate(update({ date: PREFIX_DATE, text: 'Дн' }), fake.context);
+    expect(opened).toEqual({
+      deleteTarget: { chatId: OWNER, messageId: 5 },
+      summary: 'update 100, message 5: a prefix alone, voice messages of the next 10 min go to its route',
+      voices: [],
+      written: false
+    });
+    expect(fake.store.note).toBeNull();
+    const first = await processUpdate(update({ date: PREFIX_DATE + 60, voice: { file_id: 'a' } }), fake.context);
+    expect(first.voices).toEqual([{ audioPath: join(DIARY_FILES, 'id0.ogg'), notePath: DIARY_NOTE }]);
+    expect(fake.routeNotes.get(DIARY_NOTE)).toContain('**11:01**\n\n[voice.ogg](<./files/2026-11-22/id0.ogg>)\n');
+    await processUpdate(update({ date: PREFIX_DATE + 600, voice: { file_id: 'b' } }), fake.context);
+    expect(fake.routeFiles.size).toBe(2);
+    await processUpdate(update({ date: PREFIX_DATE + 601, voice: { file_id: 'c' } }), fake.context);
+    expect(fake.files.size).toBe(1);
+  });
+
+  it('leaves a voice message before the window, and any other message in it, to the inbox', async () => {
+    const fake = makeVoiceFake();
+    await processUpdate(update({ voice: { file_id: 'a' } }), fake.context);
+    await processUpdate(update({ text: 'd' }), fake.context);
+    await processUpdate(update({ text: 'buy milk' }), fake.context);
+    expect(fake.files.size).toBe(1);
+    expect(fake.store.note).toContain('buy milk');
+    expect(fake.routeNotes.size).toBe(0);
+  });
+});
+
 function makeFake(options: FakeOptions = {}): Fake {
   let counter = 0;
   const files = new Map<string, Uint8Array>();
@@ -397,6 +447,8 @@ function makeFake(options: FakeOptions = {}): Fake {
           fake.store.note = (fake.store.note ?? '') + text;
         },
         fileExists: (name) => files.has(name),
+        filesDirectory: '/vault/Inbox/files',
+        notePath: '/vault/Inbox/Telegram.md',
         readNote: () => fake.store.note,
         removeFile: (name) => {
           files.delete(name);
@@ -415,6 +467,8 @@ function makeFake(options: FakeOptions = {}): Fake {
             routeNotes.set(notePath, (routeNotes.get(notePath) ?? '') + text);
           },
           fileExists: (name) => routeFiles.has(resolve(filesDirectory, name)),
+          filesDirectory,
+          notePath,
           readNote: () => routeNotes.get(notePath) ?? null,
           removeFile: (name): void => {
             routeFiles.delete(resolve(filesDirectory, name));
@@ -424,7 +478,8 @@ function makeFake(options: FakeOptions = {}): Fake {
           }
         }),
         readTemplate: () => options.template ?? null,
-        routes: [DIARY_ROUTE]
+        routes: [DIARY_ROUTE],
+        voiceWindows: new Map()
       }
     },
     files,

@@ -61,7 +61,8 @@ describe('parseConfig', () => {
       format: { ...DEFAULT_NOTE_FORMAT, filesLinkPrefix: './telegram-files/' },
       notePath: join(HOME, 'Inbox', 'Telegram.md'),
       routes: [],
-      stateDirectory: join(HOME, '.local', 'state', 'telegram-inbox-capture')
+      stateDirectory: join(HOME, '.local', 'state', 'telegram-inbox-capture'),
+      transcription: null
     });
   });
 
@@ -103,7 +104,8 @@ describe('parseConfig', () => {
       note: '~/d.md',
       noteTemplateFile: '~/t.md',
       prefixes: ['дн', 'd'],
-      sectionTemplate: '{{text}}{{files}}'
+      sectionTemplate: '{{text}}{{files}}',
+      voiceWindowMinutes: 5
     };
     const config = parseConfig({ allowedUserIds: [1], inboxDirectory: 'x', routes: [minimal, full] }, CONFIG_PATH, LINUX);
     expect(config.routes).toEqual([
@@ -115,10 +117,32 @@ describe('parseConfig', () => {
         note: join(HOME, '.config', 'telegram-inbox-capture', 'daily', '{{date:YYYY}}.md'),
         noteTemplateFile: null,
         prefixes: ['d'],
-        sectionTemplate: '**{{date}}**\n\n{{text}}\n\n{{files}}\n'
+        sectionTemplate: '**{{date}}**\n\n{{text}}\n\n{{files}}\n',
+        voiceWindowMinutes: 0
       },
       { ...full, filesDirectory: 'media/{{date:DD}}', note: join(HOME, 'd.md'), noteTemplateFile: join(HOME, 't.md') }
     ]);
+  });
+
+  it('reads the transcription command, resolving a home path and nothing else', () => {
+    function read(transcription: unknown): unknown {
+      return parseConfig({ allowedUserIds: [1], inboxDirectory: 'x', transcription }, CONFIG_PATH, LINUX).transcription;
+    }
+    expect(read({ command: ['node', '~/bin/transcribe.ts', '--fast'] })).toEqual({ command: ['node', join(HOME, 'bin', 'transcribe.ts'), '--fast'], timeoutMinutes: 30 });
+    expect(read({ command: ['whisper'], timeoutMinutes: 2 })).toEqual({ command: ['whisper'], timeoutMinutes: 2 });
+  });
+
+  it.each([
+    ['whisper', 'transcription must be a JSON object'],
+    [{ command: ['x'], typo: 1 }, 'transcription: unknown setting(s): typo'],
+    [{}, 'transcription: command is required'],
+    [{ command: [] }, 'transcription: command is required'],
+    [{ command: ['x', 5] }, 'transcription: command must hold only non-empty strings'],
+    [{ command: ['x'], timeoutMinutes: 0 }, 'timeoutMinutes must be a number of minutes above 0']
+  ])('refuses the transcription %j', (transcription, message) => {
+    const raw = { allowedUserIds: [1], inboxDirectory: 'x', transcription };
+    expect(() => parseConfig(raw, CONFIG_PATH, LINUX)).toThrow(ConfigError);
+    expect(() => parseConfig(raw, CONFIG_PATH, LINUX)).toThrow(message);
   });
 
   it.each([
@@ -132,6 +156,7 @@ describe('parseConfig', () => {
     [[{ note: 'a', prefixes: [5] }], 'routes[0]: prefixes holds 5'],
     [[{ heading: 'Log', note: 'a', prefixes: ['d'] }], 'routes[0]: heading must be one Markdown heading line'],
     [[{ embedImages: 'yes', note: 'a', prefixes: ['d'] }], 'routes[0]: embedImages must be true or false'],
+    [[{ note: 'a', prefixes: ['d'], voiceWindowMinutes: '5' }], 'routes[0]: voiceWindowMinutes must be a number'],
     [[{ filesDirectory: '/abs', note: 'a', prefixes: ['d'] }], 'routes[0]: filesDirectory must be relative'],
     [[{ note: 'a', prefixes: ['d'], sectionTemplate: 'x' }], 'routes[0]: sectionTemplate must contain']
   ])('refuses the routes %j', (routes, message) => {

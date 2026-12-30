@@ -12,10 +12,12 @@ import {
   basename,
   dirname,
   extname,
+  join,
   resolve
 } from 'node:path';
 
 import type { CaptureRoute } from './routes.ts';
+import type { SavedVoice } from './transcription.ts';
 
 import {
   expandDates,
@@ -45,6 +47,7 @@ export const DELETE_WINDOW_MILLISECONDS = DELETE_WINDOW_HOURS * MILLISECONDS_PER
 const RANDOM_ID_LENGTH = 12;
 const RANDOM_ID_ALPHABET = 'abcdefghijklmnopqrstuvwxyz0123456789';
 const MILLISECONDS_PER_SECOND = 1000;
+const MILLISECONDS_PER_MINUTE = 60_000;
 const LINK_TEXT_SPECIAL = /[\\[\]_*`]/gu;
 const IMAGE_EXTENSION = /\.(?:avif|bmp|gif|jpe?g|png|svg|webp)$/u;
 const WHITESPACE = /\s/u;
@@ -79,6 +82,14 @@ export interface CaptureContext {
 export interface CaptureFileSystem {
   readonly appendNote: (text: string) => void;
   readonly fileExists: (name: string) => boolean;
+  /**
+   * The files folder's absolute path.
+   */
+  readonly filesDirectory: string;
+  /**
+   * The note's absolute path.
+   */
+  readonly notePath: string;
   readonly readNote: () => null | string;
   readonly removeFile: (name: string) => void;
   readonly writeFile: (name: string, bytes: Uint8Array) => void;
@@ -96,6 +107,10 @@ export interface CaptureOutcome {
    * One line for the log.
    */
   readonly summary: string;
+  /**
+   * The voice messages saved, for the transcription.
+   */
+  readonly voices: readonly SavedVoice[];
   /**
    * Whether a section was appended to the note.
    */
@@ -120,6 +135,11 @@ export interface CaptureRouting {
    */
   readonly readTemplate: (path: string) => null | string;
   readonly routes: readonly CaptureRoute[];
+  /**
+   * The open voice window of each chat, by chat id: a recorded voice message has no caption to hold a prefix, so the
+   * prefix sent alone before it opens the route for a while.
+   */
+  readonly voiceWindows: Map<number, VoiceWindow>;
 }
 
 /**
@@ -228,6 +248,17 @@ export interface TelegramMessage {
 export interface TelegramUpdate {
   readonly message: null | TelegramMessage;
   readonly updateId: number;
+}
+
+/**
+ * A route that takes the voice messages of one chat for a while.
+ */
+export interface VoiceWindow {
+  readonly route: CaptureRoute;
+  /**
+   * The last message date it takes, in milliseconds since the epoch.
+   */
+  readonly until: number;
 }
 
 /**
@@ -520,17 +551,25 @@ export function pickFiles(message: Readonly<Record<string, unknown>>): FilePick[
 export async function processUpdate(update: TelegramUpdate, context: CaptureContext): Promise<CaptureOutcome> {
   const message = update.message;
   if (message === null) {
-    return { deleteTarget: null, summary: `update ${String(update.updateId)}: no message, skipped`, written: false };
+    return { deleteTarget: null, summary: `update ${String(update.updateId)}: no message, skipped`, voices: [], written: false };
   }
   if (!isAllowedSender(message, context.allowedUserIds)) {
     const from = message.fromId === null ? 'unknown sender' : `user ${String(message.fromId)}`;
-    return { deleteTarget: null, summary: `update ${String(update.updateId)}: ignored, ${from} in a ${message.chatType} chat is not allowed`, written: false };
+    return { deleteTarget: null, summary: `update ${String(update.updateId)}: ignored, ${from} in a ${message.chatType} chat is not allowed`, voices: [], written: false };
   }
   const date = new Date(message.date * MILLISECONDS_PER_SECOND);
+  const id = `update ${String(update.updateId)}, message ${String(message.messageId)}`;
+  const isDeletable = context.now().getTime() - date.getTime() < DELETE_WINDOW_MILLISECONDS;
+  const target = isDeletable ? { chatId: message.chatId, messageId: message.messageId } : null;
+  const voiceMinutes = openVoiceWindow(message, date, context.routing);
+  if (voiceMinutes > 0) {
+    return { deleteTarget: target, summary: `${id}: a prefix alone, voice messages of the next ${String(voiceMinutes)} min go to its route`, voices: [], written: false };
+  }
   const destination = chooseDestination(message, date, context);
   const { body, fileSystem } = destination;
   const fileLines: string[] = [];
   const saved: string[] = [];
+  const voices: SavedVoice[] = [];
   let isComplete = message.unsupportedKind === null;
   try {
     for (const file of message.files) {
@@ -548,6 +587,9 @@ export async function processUpdate(update: TelegramUpdate, context: CaptureCont
       const savedName = uniqueName(context.randomId, fileSystem, chooseExtension(file.originalName, remote.filePath));
       fileSystem.writeFile(savedName, await context.api.downloadFile(remote.filePath));
       saved.push(savedName);
+      if (file.kind === 'voice') {
+        voices.push({ audioPath: join(fileSystem.filesDirectory, savedName), notePath: fileSystem.notePath });
+      }
       const embedMark = destination.embedImages && IMAGE_EXTENSION.test(savedName) ? '!' : '';
       fileLines.push(`${embedMark}${fileLink(file.originalName, savedName, destination.filesLinkPrefix)}`);
     }
@@ -561,15 +603,12 @@ export async function processUpdate(update: TelegramUpdate, context: CaptureCont
     ? body
     : [body, `(A Telegram ${message.unsupportedKind} message, which this service does not save; it stays in the chat.)`].filter((part) => part !== '').join('\n\n');
   fileSystem.appendNote(destination.buildAppend(text, fileLines));
-  const age = context.now().getTime() - date.getTime();
-  const id = `update ${String(update.updateId)}, message ${String(message.messageId)}`;
   const files = saved.length === 0 ? '' : `, ${String(saved.length)} file(s)`;
   if (!isComplete) {
-    return { deleteTarget: null, summary: `${id}: ${destination.written}${files}, kept in the chat (not everything could be saved)`, written: true };
+    return { deleteTarget: null, summary: `${id}: ${destination.written}${files}, kept in the chat (not everything could be saved)`, voices, written: true };
   }
-  return age >= DELETE_WINDOW_MILLISECONDS
-    ? { deleteTarget: null, summary: `${id}: ${destination.written}${files}, kept in the chat (older than 48 h, which a bot cannot delete)`, written: true }
-    : { deleteTarget: { chatId: message.chatId, messageId: message.messageId }, summary: `${id}: ${destination.written}${files}`, written: true };
+  const kept = isDeletable ? '' : ', kept in the chat (older than 48 h, which a bot cannot delete)';
+  return { deleteTarget: target, summary: `${id}: ${destination.written}${files}${kept}`, voices, written: true };
 }
 
 /**
@@ -632,6 +671,10 @@ function chooseDestination(message: TelegramMessage, date: Date, context: Captur
   const albumRoute = message.mediaGroupId === null ? undefined : albums.get(message.mediaGroupId);
   if (albumRoute !== undefined) {
     return routeDestination(albumRoute, body, date, context);
+  }
+  const voiceWindow = message.files.some((file) => file.kind === 'voice') ? context.routing.voiceWindows.get(message.chatId) : undefined;
+  if (voiceWindow !== undefined && date.getTime() <= voiceWindow.until) {
+    return routeDestination(voiceWindow.route, body, date, context);
   }
   return {
     body,
@@ -709,6 +752,24 @@ function normalizeEntities(text: string, entities: readonly MessageEntity[]): No
 
 function numberOrNull(value: unknown): null | number {
   return typeof value === 'number' ? value : null;
+}
+
+/**
+ * Opens the voice window of a route when the message is one of its prefixes and nothing else.
+ *
+ * @param message - The message.
+ * @param date - Its date.
+ * @param routing - The routes and the open windows.
+ * @returns The window's length in minutes, or `0` when the message opens none.
+ */
+function openVoiceWindow(message: TelegramMessage, date: Date, routing: CaptureRouting): number {
+  const text = message.text ?? '';
+  const route = routing.routes.find((candidate) => candidate.voiceWindowMinutes > 0 && text !== '' && matchPrefix(text, candidate.prefixes) === text.length);
+  if (route === undefined) {
+    return 0;
+  }
+  routing.voiceWindows.set(message.chatId, { route, until: date.getTime() + route.voiceWindowMinutes * MILLISECONDS_PER_MINUTE });
+  return route.voiceWindowMinutes;
 }
 
 function overLimitLine(name: string, size: null | number): string {

@@ -36,6 +36,7 @@ A Node.js service that long-polls a Telegram bot and appends each message from a
 - **`src/dates.ts`** — the date tokens and the `{{date:PATTERN}}` placeholder. Pure; `src/dates.test.ts`.
 - **`src/config.ts`** — reads and checks the configuration file, fills in the defaults and resolves the paths (`~`, relative to the configuration file). Pure; `src/config.test.ts`.
 - **`src/cli.ts`** — the poll loop: the real `fetch` calls, the file writes, the lock, the offset in `state.json`, the log, the backoff. Its integration test, `src/cli.integration.test.ts`, starts the real CLI with `--once` against a fake Bot API on 127.0.0.1.
+- **`src/transcription.ts`** — the voice transcription: the queue with its retries, and where a transcript goes in a note. Its command, file system and clock are parameters; `src/transcription.test.ts`. The CLI supplies the real command.
 - **`src/redact.ts`** — keeps the bot token out of every log line and error.
 
 ## Design decisions
@@ -45,6 +46,10 @@ A Node.js service that long-polls a Telegram bot and appends each message from a
 - **A message is deleted only when everything in it was saved** and it is younger than 48 hours (the Bot API's limit for deleting an incoming private message). Anything else stays in the chat, with a line in the note saying why.
 - **A file is saved under a random 12-character name** and linked by its original name, so names never collide and the sender's file name never reaches the file system.
 - **A note is only ever appended to**, a route's note too, so an editor holding it open never loses text. A route whose heading is no longer the last one of its level writes the heading again rather than inserting into the middle of the note.
+- **The one exception is a transcript**, which goes above its audio link, where a typed text would be. The note is read and written back in one synchronous step after the command ends, in place and never by a rename, so a hard link keeps its file.
+- **Transcription never blocks or loses a capture**: the audio is linked first, the voice waits in `transcriptions.json` (saved before the offset), and the poll loop starts the queue without waiting for it. Only `--once` waits.
+- **No text of a message ever reaches the log.** An `execFile` error quotes the command's output, so only its exit code is kept.
+- **A voice message has no caption, so its route comes from a window**: the prefix sent alone opens the route for `voiceWindowMinutes`, counted by message dates, so a backlog delivered late is routed the same. It lives in memory only, like the album routes.
 - **A route never blocks a capture**: a template that cannot be read is logged and replaced by a plain title, and an unknown Templater tag is left in the note where it is seen.
 - **An album is one message per file with the caption on one of them**, so the route of an album is remembered by `media_group_id`, in memory only. After a restart in the middle of an album, the rest of it goes to the inbox.
 - **`null` means "no value"** throughout, as in the Bot API; the shared ESLint configuration already turns `unicorn/no-null` off. `camelcase` ignores properties because Bot API fields are snake_case.
