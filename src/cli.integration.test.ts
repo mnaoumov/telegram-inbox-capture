@@ -42,6 +42,8 @@ import {
   it
 } from 'vitest';
 
+import { hasTakenLock } from './lock.ts';
+
 const CLI = join(dirname(fileURLToPath(import.meta.url)), 'cli.ts');
 const TOKEN = '123456:FAKE-bot-token';
 const OWNER = 4242;
@@ -250,6 +252,15 @@ describe('cli.ts', { timeout: 60_000 }, () => {
     expect(received).toHaveLength(0);
   });
 
+  it('leaves the work to a live instance that took the lock itself', async () => {
+    const lockPath = join(directory, 'state', 'capture.lock');
+    mkdirSync(join(directory, 'state'));
+    expect(hasTakenLock(lockPath)).toBe(true);
+    const run = await runCli();
+    expect(run.stdout).toContain('another instance holds the lock');
+    expect(received).toHaveLength(0);
+  });
+
   it.runIf(platform === 'win32')('knows a live instance however its own executable is spelled', async () => {
     mkdirSync(join(directory, 'state'));
     writeFileSync(join(directory, 'state', 'capture.lock'), String(process.pid));
@@ -264,6 +275,17 @@ describe('cli.ts', { timeout: 60_000 }, () => {
     mkdirSync(join(directory, 'state'));
     writeFileSync(lockPath, String(process.pid));
     utimesSync(lockPath, yesterday, yesterday);
+    const run = await runCli();
+    expect(run.status).toBe(0);
+    expect(run.stdout).not.toContain('another instance holds the lock');
+    expect(received).toHaveLength(1);
+    expect(existsSync(lockPath)).toBe(false);
+  });
+
+  it.runIf(platform === 'linux' || platform === 'darwin')('takes over a lock whose pid went to another process after a reboot', async () => {
+    const lockPath = join(directory, 'state', 'capture.lock');
+    mkdirSync(join(directory, 'state'));
+    writeFileSync(lockPath, `${String(process.pid)}\nthe stamp of an earlier boot`);
     const run = await runCli();
     expect(run.status).toBe(0);
     expect(run.stdout).not.toContain('another instance holds the lock');
