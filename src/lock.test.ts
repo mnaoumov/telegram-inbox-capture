@@ -79,6 +79,11 @@ describe('hasTakenLock', () => {
     expect(readFileSync(lockPath, 'utf-8')).toBe(String(pid));
   });
 
+  it('takes over a lock left by an earlier process with its own pid', () => {
+    writeLock(pid);
+    expect(hasTakenLock(lockPath, () => null)).toBe(true);
+  });
+
   it('takes over a lock without a usable pid', () => {
     writeFileSync(lockPath, 'torn');
     expect(hasTakenLock(lockPath, () => null)).toBe(true);

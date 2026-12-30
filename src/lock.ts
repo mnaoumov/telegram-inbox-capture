@@ -75,12 +75,16 @@ export function hasTakenLock(lockPath: string, readIdentity: ReadProcessIdentity
       return true;
     } catch {
       const lock = readLock(lockPath);
-      if (lock !== null && isOwnerAlive(lock, readIdentity)) {
+      if (lock === null) {
+        // Its owner released it just now.
+        continue;
+      }
+      if (isOwnerAlive(lock, readIdentity)) {
         return false;
       }
       // Looking the owner up takes a while, and another instance may have taken the stale lock over meanwhile.
       const current = readLock(lockPath);
-      if (current !== null && lock !== null && (current.owner !== lock.owner || current.writtenAt !== lock.writtenAt)) {
+      if (current !== null && (current.owner !== lock.owner || current.writtenAt !== lock.writtenAt)) {
         return false;
       }
       rmSync(lockPath, { force: true });
@@ -132,12 +136,14 @@ export function releaseLock(lockPath: string): void {
 
 function isOwnerAlive(lock: Lock, readIdentity: ReadProcessIdentity): boolean {
   const owner = Number(lock.owner);
-  if (!isRunning(owner)) {
+  // This process has not taken the lock yet, so its own pid there is left from an earlier one, as in a container.
+  if (owner === pid || !isRunning(owner)) {
     return false;
   }
   // What cannot be told counts as the owner: two instances at once do more harm than a wait.
   const { name, startedAt } = readIdentity(owner) ?? { name: null, startedAt: null };
-  const isSameProgram = name === null || name.toLowerCase() === basename(execPath, '.exe').toLowerCase();
+  // `execPath` is spelled as the process was started, so it can end in `.EXE`.
+  const isSameProgram = name === null || name.toLowerCase() === basename(execPath.toLowerCase(), '.exe');
   return isSameProgram && (startedAt === null || startedAt <= lock.writtenAt + START_SKEW_MILLISECONDS);
 }
 

@@ -65,6 +65,10 @@ interface RunOptions {
    */
   readonly arguments?: readonly string[];
   /**
+   * The node executable to start.
+   */
+  readonly node?: string;
+  /**
    * More settings for the configuration file.
    */
   readonly settings?: Readonly<Record<string, unknown>>;
@@ -246,6 +250,14 @@ describe('cli.ts', { timeout: 60_000 }, () => {
     expect(received).toHaveLength(0);
   });
 
+  it.runIf(platform === 'win32')('knows a live instance however its own executable is spelled', async () => {
+    mkdirSync(join(directory, 'state'));
+    writeFileSync(join(directory, 'state', 'capture.lock'), String(process.pid));
+    const run = await runCli({ node: process.execPath.replace(/\.exe$/iu, '.EXE') });
+    expect(run.stdout).toContain('another instance holds the lock');
+    expect(received).toHaveLength(0);
+  });
+
   it.runIf(platform === 'win32')('takes over a lock whose pid went to a process that started later', async () => {
     const lockPath = join(directory, 'state', 'capture.lock');
     const yesterday = new Date(Date.now() - DAY);
@@ -296,7 +308,7 @@ async function runCli(options: RunOptions = {}): Promise<Run> {
       })
     );
   }
-  const child = spawn(process.execPath, [CLI, '--once', ...(options.arguments ?? [])], {
+  const child = spawn(options.node ?? process.execPath, [CLI, '--once', ...(options.arguments ?? [])], {
     env: { ...env, TELEGRAM_INBOX_CAPTURE_CONFIG: configPath },
     windowsHide: true
   });
