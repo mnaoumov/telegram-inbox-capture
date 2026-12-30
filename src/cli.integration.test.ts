@@ -180,6 +180,34 @@ describe('cli.ts', { timeout: 60_000 }, () => {
     expect(log).not.toContain('мысль');
   });
 
+  it('writes the text of a voice message above its audio, and keeps a failed one for later', async () => {
+    const now = Math.floor(Date.now() / SECONDS);
+    writeFileSync(join(directory, 'good.mjs'), 'import { readFileSync } from "node:fs"; process.stdout.write("сказано " + readFileSync(process.argv[2], "utf-8"));');
+    writeFileSync(join(directory, 'bad.mjs'), 'console.log("тайна"); console.error("тайна"); process.exitCode = 3;');
+    updates = [
+      { message: message(1, now, { text: 'дн' }), update_id: 10 },
+      { message: message(2, now, { voice: { file_id: 'v', file_size: 8 } }), update_id: 11 }
+    ];
+    const routes = [{ heading: '## Raw', note: 'day.md', prefixes: ['дн'], voiceWindowMinutes: 10 }];
+    const good = await runCli({ settings: { routes, transcription: { command: [process.execPath, join(directory, 'good.mjs')] } } });
+    expect(good.status).toBe(0);
+    const note = readFileSync(join(directory, 'day.md'), 'utf-8');
+    expect(note).toMatch(/^# day\n\n## Raw\n\n\*\*\d\d:\d\d\*\*\n\nсказано PDFBYTES\n\n\[voice\.ogg\]\(<\.\/telegram-files\/[a-z0-9]{12}\.ogg>\)\n$/u);
+    const queuePath = join(directory, 'state', 'transcriptions.json');
+    expect(readFileSync(queuePath, 'utf-8')).toBe('[]\n');
+    expect(existsSync(join(directory, 'inbox', 'Telegram.md'))).toBe(false);
+
+    rmSync(join(directory, 'config.json'));
+    updates = [{ message: message(3, now, { voice: { file_id: 'v', file_size: 8 } }), update_id: 12 }];
+    const bad = await runCli({ settings: { routes, transcription: { command: [process.execPath, join(directory, 'bad.mjs')] } } });
+    expect(bad.status).toBe(0);
+    expect(readFileSync(join(directory, 'inbox', 'Telegram.md'), 'utf-8')).toContain('[voice.ogg]');
+    expect(JSON.parse(readFileSync(queuePath, 'utf-8'))).toMatchObject([{ attempts: 1 }]);
+    const log = readFileSync(join(directory, 'state', 'capture.log'), 'utf-8');
+    expect(log).toContain('failed, next try in 1 min - the command failed (3)');
+    expect(log).not.toMatch(/тайна|сказано/u);
+  });
+
   it('asks from the saved offset next time and logs a gap', async () => {
     await runCli();
     updates = [{ message: message(4, Math.floor(Date.now() / SECONDS), { text: 'late' }), update_id: 20 }];

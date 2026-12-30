@@ -16,7 +16,7 @@ It is a small Node.js service with no runtime dependencies. It runs whether or n
 4. Saves photos, documents, videos, audio, voice messages and animations into the files folder, each under a random 12-character name, linked by its original name.
 5. Deletes the message from the chat.
 
-A message can also go to another note, such as today's daily note, when it opens with a prefix you choose. See [Routes](#routes).
+A message can also go to another note, such as today's daily note, when it opens with a prefix you choose. See [Routes](#routes). A voice message can get its text beside its audio, from a speech recognizer of your choice. See [Voice messages](#voice-messages).
 
 Some messages stay in the chat, on purpose, with a line in the note saying why:
 
@@ -69,6 +69,7 @@ A fuller example is [`examples/config.json`](examples/config.json).
 | `sectionDelimiter` | a blank line, `***`, a blank line | What goes between two sections. |
 | `dateFormat` | `YYYY-MM-DD HH-mm-ss` | The `{{date}}` format, in local time, with the tokens `YYYY`, `MM`, `DD`, `HH`, `mm`, `ss` and `Z` (the offset from UTC, such as `-06:00`). |
 | `routes` | none | Prefixes that send a message to another note. See [Routes](#routes). |
+| `transcription` | none | The command that turns a voice message into text. See [Voice messages](#voice-messages). |
 | `stateDirectory` | see below | Where the offset, the lock and the log live. |
 | `apiBase` | `https://api.telegram.org` | The Bot API server, for a [local Bot API server](https://github.com/tdlib/telegram-bot-api). |
 
@@ -76,7 +77,7 @@ Paths may start with `~` for your home folder, and a relative path is relative t
 
 The configuration file is `--config <path>`, else the `TELEGRAM_INBOX_CAPTURE_CONFIG` variable, else `telegram-inbox-capture/config.json` under `XDG_CONFIG_HOME` or `~/.config`.
 
-The state folder holds `state.json` (the update offset), `capture.lock` (one instance at a time) and `capture.log` (rotated at 1 MB). It defaults to `%LOCALAPPDATA%\telegram-inbox-capture` on Windows, and to `telegram-inbox-capture` under `XDG_STATE_HOME` or `~/.local/state` elsewhere.
+The state folder holds `state.json` (the update offset), `capture.lock` (one instance at a time), `capture.log` (rotated at 1 MB) and `transcriptions.json` (the voice messages waiting for their text). It defaults to `%LOCALAPPDATA%\telegram-inbox-capture` on Windows, and to `telegram-inbox-capture` under `XDG_STATE_HOME` or `~/.local/state` elsewhere.
 
 ### Routes
 
@@ -108,6 +109,7 @@ A route sends a message to a note other than the inbox when its first word is on
 | `noteTemplateFile` | none | The template a missing note is made from. Without one, the note starts with its name as the title. |
 | `sectionTemplate` | `**{{date}}**`, a blank line, `{{text}}`, a blank line, `{{files}}` | One message. An empty `{{text}}` or `{{files}}` leaves no blank lines behind. |
 | `dateFormat` | `HH:mm` | The `{{date}}` format of a message. |
+| `voiceWindowMinutes` | none | For how many minutes the prefix, sent alone, sends voice messages to this route. See [Voice messages](#voice-messages). |
 
 In a template, `{{title}}` is the note's name and `{{date:PATTERN}}` is the current time. An Obsidian [Templater](https://github.com/SilentVoid13/Templater) template works too, within limits:
 
@@ -116,7 +118,40 @@ In a template, `{{title}}` is the note's name and `{{date:PATTERN}}` is the curr
 - a script block (`<%* ... %>`) is dropped, not run;
 - any other tag is kept as it is.
 
-Every photo of an album follows the one that carries the caption. A message that is only the prefix goes to the inbox.
+Every photo of an album follows the one that carries the caption. A message that is only the prefix goes to the inbox, unless the route sets `voiceWindowMinutes`.
+
+### Voice messages
+
+A voice message is saved and linked like any other file. Two settings do more with it:
+
+```json
+{
+  "allowedUserIds": [123456789],
+  "inboxDirectory": "~/Notes/Inbox",
+  "transcription": {
+    "command": ["~/bin/transcribe", "--language", "en"],
+    "timeoutMinutes": 30
+  },
+  "routes": [
+    {
+      "prefixes": ["d", "diary"],
+      "note": "~/Notes/Diary/{{date:YYYY-MM-DD}}.md",
+      "voiceWindowMinutes": 10
+    }
+  ]
+}
+```
+
+**A route for voice messages.** Telegram sends a recorded voice message with no caption, so it cannot carry a prefix. With `voiceWindowMinutes`, send the prefix alone, then record: every voice message whose recording starts within those minutes goes to that route. The prefix message itself is deleted and not written. A voice message outside the window goes to the inbox. The window is kept in memory, so a restart of the service closes it, and with `--once` it lasts for that round only.
+
+**The text of a voice message.** `transcription.command` is a program and its arguments, and the audio file's path is added as the last one. Whatever the program prints to stdout, in UTF-8, is written above the audio link. Any speech recognizer works, for example a small script around [Whisper](https://github.com/openai/whisper), so the audio can stay on your computer.
+
+- The audio is saved, linked and cleared from the chat first, and the text follows when it is ready. Other messages are captured meanwhile.
+- A command that prints nothing leaves the audio on its own. One that exits with an error, or runs longer than `timeoutMinutes` (30 by default), is tried again after 1 minute, 10 minutes, 1 hour and 6 hours, then given up.
+- The log never holds the text, so a failure is logged with the exit code only. Run the command by hand on the saved file to see why it fails.
+- The program must be an executable. On Windows, that rules out a `.cmd` file; name the program it runs instead.
+- A part that starts with `~/` is resolved from your home folder. Nothing else in the command is, not even a relative path, so give a full path or the name of a program on `PATH`.
+- At the time limit only the program itself is ended. A script that starts the recognizer should run it with `exec`, or end it by itself before the limit, or the recognizer keeps running.
 
 ## Usage
 
