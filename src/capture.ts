@@ -154,6 +154,10 @@ export interface DeleteTarget {
  * A file a message carries.
  */
 export interface FilePick {
+  /**
+   * How long the recording is, in seconds, or `0` when Telegram reported nothing.
+   */
+  readonly duration: number;
   readonly fileId: string;
   /**
    * The message field it came from: `photo`, `document`, `video` and so on.
@@ -256,7 +260,7 @@ export interface TelegramUpdate {
 export interface VoiceWindow {
   readonly route: CaptureRoute;
   /**
-   * The last message date it takes, in milliseconds since the epoch.
+   * The last moment a recording it takes may start, in milliseconds since the epoch.
    */
   readonly until: number;
 }
@@ -513,7 +517,7 @@ export function pickFiles(message: Readonly<Record<string, unknown>>): FilePick[
   if (Array.isArray(photo) && photo.length > 0) {
     const largest: unknown = photo.at(-1);
     if (isRecord(largest) && typeof largest['file_id'] === 'string') {
-      picks.push({ fileId: largest['file_id'], kind: 'photo', originalName: 'photo.jpg', size: numberOrNull(largest['file_size']) });
+      picks.push({ duration: 0, fileId: largest['file_id'], kind: 'photo', originalName: 'photo.jpg', size: numberOrNull(largest['file_size']) });
     }
   }
   const named: readonly (readonly [string, string])[] = [
@@ -533,7 +537,7 @@ export function pickFiles(message: Readonly<Record<string, unknown>>): FilePick[
       continue;
     }
     const fileName = typeof file['file_name'] === 'string' && file['file_name'] !== '' ? file['file_name'] : fallbackName;
-    picks.push({ fileId: file['file_id'], kind, originalName: fileName, size: numberOrNull(file['file_size']) });
+    picks.push({ duration: numberOrNull(file['duration']) ?? 0, fileId: file['file_id'], kind, originalName: fileName, size: numberOrNull(file['file_size']) });
   }
   return picks;
 }
@@ -672,8 +676,10 @@ function chooseDestination(message: TelegramMessage, date: Date, context: Captur
   if (albumRoute !== undefined) {
     return routeDestination(albumRoute, body, date, context);
   }
-  const voiceWindow = message.files.some((file) => file.kind === 'voice') ? context.routing.voiceWindows.get(message.chatId) : undefined;
-  if (voiceWindow !== undefined && date.getTime() <= voiceWindow.until) {
+  const voice = message.files.find((file) => file.kind === 'voice');
+  const voiceWindow = context.routing.voiceWindows.get(message.chatId);
+  // A message is dated when it was sent, so a long recording started in the window may be dated after it.
+  if (voice !== undefined && voiceWindow !== undefined && date.getTime() - voice.duration * MILLISECONDS_PER_SECOND <= voiceWindow.until) {
     return routeDestination(voiceWindow.route, body, date, context);
   }
   return {

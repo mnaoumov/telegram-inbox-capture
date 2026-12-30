@@ -142,7 +142,7 @@ A voice message is saved and linked like any other file. Two settings do more wi
 }
 ```
 
-**A route for voice messages.** Telegram sends a recorded voice message with no caption, so it cannot carry a prefix. With `voiceWindowMinutes`, send the prefix alone, then record: every voice message of the next minutes goes to that route. The prefix message itself is deleted and not written. A voice message outside the window goes to the inbox.
+**A route for voice messages.** Telegram sends a recorded voice message with no caption, so it cannot carry a prefix. With `voiceWindowMinutes`, send the prefix alone, then record: every voice message whose recording starts within those minutes goes to that route. The prefix message itself is deleted and not written. A voice message outside the window goes to the inbox. The window is kept in memory, so a restart of the service closes it, and with `--once` it lasts for that round only.
 
 **The text of a voice message.** `transcription.command` is a program and its arguments, and the audio file's path is added as the last one. Whatever the program prints to stdout, in UTF-8, is written above the audio link. Any speech recognizer works, for example a small script around [Whisper](https://github.com/openai/whisper), so the audio can stay on your computer.
 
@@ -150,6 +150,8 @@ A voice message is saved and linked like any other file. Two settings do more wi
 - A command that prints nothing leaves the audio on its own. One that exits with an error, or runs longer than `timeoutMinutes` (30 by default), is tried again after 1 minute, 10 minutes, 1 hour and 6 hours, then given up.
 - The log never holds the text, so a failure is logged with the exit code only. Run the command by hand on the saved file to see why it fails.
 - The program must be an executable. On Windows, that rules out a `.cmd` file; name the program it runs instead.
+- A part that starts with `~/` is resolved from your home folder. Nothing else in the command is, not even a relative path, so give a full path or the name of a program on `PATH`.
+- At the time limit only the program itself is ended. A script that starts the recognizer should run it with `exec`, or end it by itself before the limit, or the recognizer keeps running.
 
 ## Usage
 

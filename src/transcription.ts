@@ -190,7 +190,10 @@ export function insertTranscript(note: string, savedName: string, text: string):
     return null;
   }
   const lineAt = note.lastIndexOf('\n', nameAt) + 1;
-  let linkAt = Math.max(lineAt, note.lastIndexOf('[', nameAt));
+  // In `[label](<target>)` the target may hold a `[` of its own, so the search starts from the label's end.
+  const labelEndAt = note.lastIndexOf('](', nameAt);
+  const searchAt = labelEndAt > lineAt && !note.slice(labelEndAt, nameAt).includes(')') ? labelEndAt : nameAt;
+  let linkAt = Math.max(lineAt, note.lastIndexOf('[', searchAt));
   while (linkAt > lineAt && ['!', '['].includes(note.charAt(linkAt - 1))) {
     linkAt--;
   }

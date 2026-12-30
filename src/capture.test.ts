@@ -415,6 +415,9 @@ describe('processUpdate with a voice message', () => {
     expect(fake.routeFiles.size).toBe(2);
     await processUpdate(update({ date: PREFIX_DATE + 601, voice: { file_id: 'c' } }), fake.context);
     expect(fake.files.size).toBe(1);
+    // Sent after the window, but its recording started in it.
+    await processUpdate(update({ date: PREFIX_DATE + 700, voice: { duration: 690, file_id: 'd' } }), fake.context);
+    expect(fake.routeFiles.size).toBe(3);
   });
 
   it('leaves a voice message before the window, and any other message in it, to the inbox', async () => {

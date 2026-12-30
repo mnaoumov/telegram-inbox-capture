@@ -28,6 +28,7 @@ import {
   appendFileSync,
   closeSync,
   existsSync,
+  fstatSync,
   fsyncSync,
   ftruncateSync,
   mkdirSync,
@@ -480,8 +481,16 @@ function openTranscriptions(settings: TranscriptionConfig): TranscriptionQueue {
       // In place, never a rename over the note, so a hard link or an editor holding it keeps the same file.
       const bytes = Buffer.from(text, 'utf-8');
       const descriptor = openSync(path, 'r+');
+      const { size } = fstatSync(descriptor);
       try {
-        writeSync(descriptor, bytes, 0, bytes.length, 0);
+        try {
+          // What makes the note longer goes first, so a full disk is met while the old text is still whole.
+          writeAt(descriptor, bytes, size, bytes.length);
+        } catch (error) {
+          ftruncateSync(descriptor, size);
+          throw error;
+        }
+        writeAt(descriptor, bytes, 0, Math.min(size, bytes.length));
         ftruncateSync(descriptor, bytes.length);
         fsyncSync(descriptor);
       } finally {
@@ -549,7 +558,8 @@ async function transcribe(settings: TranscriptionConfig, audioPath: string): Pro
   const options = {
     encoding: 'utf-8',
     maxBuffer: MAX_TRANSCRIPT_BYTES,
-    timeout: settings.timeoutMinutes * MILLISECONDS_PER_MINUTE,
+    // A whole number, or `execFile` refuses to start: 8.2 minutes is 491999.99999999994.
+    timeout: Math.ceil(settings.timeoutMinutes * MILLISECONDS_PER_MINUTE),
     windowsHide: true
   } as const;
   return new Promise((resolvePromise, reject) => {
@@ -562,6 +572,21 @@ async function transcribe(settings: TranscriptionConfig, audioPath: string): Pro
       reject(new Error(error.killed === true ? 'the command ran out of time' : `the command failed (${String(error.code ?? 'unknown')})`));
     });
   });
+}
+
+/**
+ * Writes a part of the bytes at the same place in the file, all of it: one `writeSync` may write less than it is given.
+ *
+ * @param descriptor - The open file.
+ * @param bytes - The whole file's bytes.
+ * @param start - Where the part starts.
+ * @param end - Where it ends.
+ */
+function writeAt(descriptor: number, bytes: Uint8Array, start: number, end: number): void {
+  let position = start;
+  while (position < end) {
+    position += writeSync(descriptor, bytes, position, end - position, position);
+  }
 }
 
 function writeJson(path: string, value: readonly PendingVoice[] | SavedState): void {

@@ -111,6 +111,7 @@ export class ConfigError extends Error {
  */
 export const DEFAULT_TRANSCRIPTION_TIMEOUT_MINUTES = 30;
 
+const MINUTES_PER_DAY = 1440;
 const HOME_PREFIX_LENGTH = '~/'.length;
 
 const KNOWN_KEYS = new Set([
@@ -262,8 +263,8 @@ function readMinutes(record: Readonly<Record<string, unknown>>, key: string): nu
   if (value === undefined) {
     return null;
   }
-  if (typeof value !== 'number' || value <= 0) {
-    throw new ConfigError(`${key} must be a number of minutes above 0`);
+  if (typeof value !== 'number' || value <= 0 || value > MINUTES_PER_DAY) {
+    throw new ConfigError(`${key} must be a number of minutes above 0, a day (${String(MINUTES_PER_DAY)}) at most`);
   }
   return value;
 }
@@ -369,7 +370,7 @@ function readTranscription(record: Readonly<Record<string, unknown>>, homeDirect
     if (typeof part !== 'string' || part === '') {
       throw new ConfigError('transcription: command must hold only non-empty strings');
     }
-    return part.startsWith('~/') ? join(homeDirectory, part.slice(HOME_PREFIX_LENGTH)) : part;
+    return /^~[/\\]/u.test(part) ? resolvePath(part, homeDirectory, homeDirectory) : part;
   });
   if (program === undefined) {
     throw new ConfigError('transcription: command is required: a list of the program and its arguments');

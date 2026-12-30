@@ -138,7 +138,8 @@ describe('parseConfig', () => {
     [{}, 'transcription: command is required'],
     [{ command: [] }, 'transcription: command is required'],
     [{ command: ['x', 5] }, 'transcription: command must hold only non-empty strings'],
-    [{ command: ['x'], timeoutMinutes: 0 }, 'timeoutMinutes must be a number of minutes above 0']
+    [{ command: ['x'], timeoutMinutes: 0 }, 'timeoutMinutes must be a number of minutes above 0'],
+    [{ command: ['x'], timeoutMinutes: 1441 }, 'a day (1440) at most']
   ])('refuses the transcription %j', (transcription, message) => {
     const raw = { allowedUserIds: [1], inboxDirectory: 'x', transcription };
     expect(() => parseConfig(raw, CONFIG_PATH, LINUX)).toThrow(ConfigError);

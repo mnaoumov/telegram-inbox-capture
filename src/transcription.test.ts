@@ -58,6 +58,11 @@ describe('insertTranscript', () => {
 
   it('writes the text before a link that shares its line', () => {
     expect(insertTranscript('- 11:59: ![v](<abc.ogg>)\n', 'abc.ogg', 'said')).toBe('- 11:59: said ![v](<abc.ogg>)\n');
+    expect(insertTranscript('- [a](b) ![[abc.ogg]]', 'abc.ogg', 'said')).toBe('- [a](b) said ![[abc.ogg]]');
+  });
+
+  it('leaves a link alone whose folder has a bracket in its name', () => {
+    expect(insertTranscript('[v](<./[tg]/abc.ogg>)', 'abc.ogg', 'said')).toBe('said\n\n[v](<./[tg]/abc.ogg>)');
   });
 
   it('says when the note does not link the audio', () => {
