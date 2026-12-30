@@ -20,6 +20,7 @@ import {
   readdirSync,
   readFileSync,
   rmSync,
+  utimesSync,
   writeFileSync
 } from 'node:fs';
 import { createServer } from 'node:http';
@@ -28,7 +29,10 @@ import {
   dirname,
   join
 } from 'node:path';
-import { env } from 'node:process';
+import {
+  env,
+  platform
+} from 'node:process';
 import { fileURLToPath } from 'node:url';
 import {
   afterEach,
@@ -42,6 +46,7 @@ const CLI = join(dirname(fileURLToPath(import.meta.url)), 'cli.ts');
 const TOKEN = '123456:FAKE-bot-token';
 const OWNER = 4242;
 const SECONDS = 1000;
+const DAY = 86_400_000;
 
 interface Received {
   readonly body: Record<string, unknown>;
@@ -240,6 +245,20 @@ describe('cli.ts', { timeout: 60_000 }, () => {
     expect(run.stdout).toContain('another instance holds the lock');
     expect(received).toHaveLength(0);
   });
+
+  it.runIf(platform === 'win32')('takes over a lock whose pid went to a process that started later', async () => {
+    const lockPath = join(directory, 'state', 'capture.lock');
+    const yesterday = new Date(Date.now() - DAY);
+    mkdirSync(join(directory, 'state'));
+    writeFileSync(lockPath, String(process.pid));
+    utimesSync(lockPath, yesterday, yesterday);
+    const run = await runCli();
+    expect(run.status).toBe(0);
+    expect(run.stdout).not.toContain('another instance holds the lock');
+    expect(received).toHaveLength(1);
+    expect(existsSync(lockPath)).toBe(false);
+  });
+
   it('refuses a missing or invalid configuration', async () => {
     const missing = await runCli({ arguments: ['--config', join(directory, 'nope.json')] });
     expect(missing.status).toBe(2);

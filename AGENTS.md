@@ -35,7 +35,8 @@ A Node.js service that long-polls a Telegram bot and appends each message from a
 - **`src/routes.ts`** — the routes: prefix matching, the note template and what to append under a route's heading. Pure; `src/routes.test.ts`.
 - **`src/dates.ts`** — the date tokens and the `{{date:PATTERN}}` placeholder. Pure; `src/dates.test.ts`.
 - **`src/config.ts`** — reads and checks the configuration file, fills in the defaults and resolves the paths (`~`, relative to the configuration file). Pure; `src/config.test.ts`.
-- **`src/cli.ts`** — the poll loop: the real `fetch` calls, the file writes, the lock, the offset in `state.json`, the log, the backoff. Its integration test, `src/cli.integration.test.ts`, starts the real CLI with `--once` against a fake Bot API on 127.0.0.1.
+- **`src/cli.ts`** — the poll loop: the real `fetch` calls, the file writes, the offset in `state.json`, the log, the backoff. Its integration test, `src/cli.integration.test.ts`, starts the real CLI with `--once` against a fake Bot API on 127.0.0.1.
+- **`src/lock.ts`** — the one-instance lock: a file with the owner's pid, and whether that owner still runs. The process lookup is a parameter; `src/lock.test.ts`.
 - **`src/transcription.ts`** — the voice transcription: the queue with its retries, and where a transcript goes in a note. Its command, file system and clock are parameters; `src/transcription.test.ts`. The CLI supplies the real command.
 - **`src/redact.ts`** — keeps the bot token out of every log line and error.
 
@@ -48,6 +49,7 @@ A Node.js service that long-polls a Telegram bot and appends each message from a
 - **A note is only ever appended to**, a route's note too, so an editor holding it open never loses text. A route whose heading is no longer the last one of its level writes the heading again rather than inserting into the middle of the note.
 - **The one exception is a transcript**, which goes above its audio link, where a typed text would be. The note is read and written back in one synchronous step after the command ends, in place and never by a rename, so a hard link keeps its file.
 - **Transcription never blocks or loses a capture**: the audio is linked first, the voice waits in `transcriptions.json` (saved before the offset), and the poll loop starts the queue without waiting for it. Only `--once` waits.
+- **A live pid does not hold the lock by itself**: Windows reuses a pid, so the process must also have started before the lock file was written and run the same executable. What cannot be read counts as alive. Only Windows is asked; elsewhere the pid alone decides. The lookup calls .NET from `powershell.exe`, not `Get-Process`, whose module may not load under a `PSModulePath` inherited from PowerShell 7.
 - **No text of a message ever reaches the log.** An `execFile` error quotes the command's output, so only its exit code is kept.
 - **A voice message has no caption, so its route comes from a window**: the prefix sent alone opens the route for `voiceWindowMinutes`, counted by message dates less the recording's length, so a backlog delivered late is routed the same. It lives in memory only, like the album routes.
 - **A route never blocks a capture**: a template that cannot be read is logged and replaced by a plain title, and an unknown Templater tag is left in the note where it is seen.
