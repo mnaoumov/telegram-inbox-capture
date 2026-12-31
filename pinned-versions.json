@@ -26,9 +26,9 @@
     "glob": {
       "check": "node -e \"const fs=require('node:fs');for(const p of ['linkinator'])console.log(JSON.parse(fs.readFileSync('node_modules/'+p+'/package.json','utf8')).dependencies.glob)\"",
       "expect": "^13.0.0",
-      "manualCheck": "Remove the override when every consumer admits glob >=14.0.2. Re-run npm audit and the project gate.",
+      "manualCheck": "Remove the override when every consumer admits glob >=15.0.20. Re-run npm audit and the project gate.",
       "section": "overrides",
-      "why": "Clears minimatch GHSA-c859-jr93-m5j4 (and glob GHSA-3g3m-2fjr-6pw4), which reach this tree only through glob 10 and 13: linkinator still declare those majors on their newest release, and minimatch has no 9.x or 10.x fix. glob 14 depends on minimatch ^11.0.2, so the lock resolves the patched 11.0.8 or later. Every consumer calls the retained glob, globSync or sync API."
+      "why": "Clears minimatch GHSA-c859-jr93-m5j4 (and every glob advisory published up to 2026-12-31, the last of them fixed in 15.0.20), which reach this tree only through glob 10 and 13: linkinator still declare those majors on their newest release, and minimatch has no 9.x or 10.x fix. glob 15.0.20 depends on a minimatch 11, so the lock resolves the patched 11.0.8 or later. Every consumer calls the retained glob, globSync or sync API."
     },
     "eslint-plugin-tsdoc": {
       "check": "node -e \"const fs=require('node:fs');process.stdout.write(JSON.parse(fs.readFileSync('node_modules/eslint-plugin-tsdoc/package.json','utf8')).dependencies['@typescript-eslint/utils'])\"",
